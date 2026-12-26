@@ -32,7 +32,7 @@ from PySide6.QtWidgets import (
     QListWidget, QListWidgetItem, QVBoxLayout, QWidget, QHBoxLayout,
     QPushButton, QStatusBar, QButtonGroup, QFrame, QSizePolicy,
     QScrollArea, QMenu, QDialog, QDialogButtonBox, QSpinBox,
-    QCheckBox, QFormLayout, QLineEdit, QComboBox
+    QCheckBox, QFormLayout, QLineEdit, QComboBox, QToolButton
 )
 from PySide6.QtGui import (
     QPixmap, QPen, QBrush, QColor, QPainter, QFont, QImage, QPageSize,
@@ -41,7 +41,7 @@ from PySide6.QtGui import (
 )
 from PySide6.QtCore import (
     Qt, QPointF, QRectF, QLineF, Signal, QSize, QMarginsF,
-    QByteArray, QBuffer, QIODevice, QTimer
+    QByteArray, QBuffer, QIODevice, QTimer, QEvent
 )
 from PySide6.QtPrintSupport import QPrinter
 
@@ -56,7 +56,7 @@ except ImportError:
         HAS_PYMUPDF = False
 
 # Версия приложения (отображается в заголовке окна)
-APP_VERSION = "1.6.2"
+APP_VERSION = "1.7.0"
 
 # Порог «концы рядом» (px) для объединения сегментов кабеля
 # Концы линий ближе этого порога (px) — одна линия; 5–7 px уже разные
@@ -67,6 +67,12 @@ AUTOSAVE_INTERVAL_MS = 5 * 60 * 1000
 
 PANEL_SIZE = 16
 ENDCAP_SIZE = 16
+
+
+def reserve_text(m: int) -> str:
+    """Метраж с запасом 7–10 % (округление вверх)."""
+    low, high = -(-m * 107 // 100), -(-m * 110 // 100)
+    return f"({low} м)" if low == high else f"({low}–{high} м)"
 
 
 def round_meters(m: float) -> int:
@@ -556,14 +562,14 @@ class PowerPoint(QGraphicsItemGroup):
 
         circle = QGraphicsEllipseItem(-radius, -radius, radius * 2, radius * 2)
         circle.setBrush(QBrush(QColor(255, 210, 0)))
-        circle.setPen(QPen(QColor(160, 80, 0), 2.5))
+        circle.setPen(QPen(QColor(160, 80, 0), radius * 0.25))
         self.addToGroup(circle)
 
         # крупная молния
-        path = bolt_path(0, 0, radius * 0.75)
+        path = bolt_path(0, 0, radius * 0.8)
         bolt = QGraphicsPathItem(path)
         bolt.setBrush(QBrush(QColor(20, 20, 20)))
-        bolt.setPen(QPen(QColor(0, 0, 0), 1))
+        bolt.setPen(QPen(Qt.PenStyle.NoPen))
         self.addToGroup(bolt)
 
         self.setPos(center)
@@ -912,6 +918,56 @@ class PlannerView(QGraphicsView):
         self.scale_mode = False
         self._panning = False
         self._pan_last = None
+        self.cursor_scene_pos = None
+        self.frame_callback = None   # не None -> пользователь обводит рамку
+        self._frame_item = None
+        self._frame_start = None
+
+    def start_frame(self, callback):
+        self.cancel_frame()
+        self.frame_callback = callback
+        self.setDragMode(QGraphicsView.DragMode.NoDrag)
+        self.viewport().setCursor(Qt.CursorShape.CrossCursor)
+
+    def cancel_frame(self):
+        if self._frame_item is not None:
+            self.scene().removeItem(self._frame_item)
+        self._frame_item = self._frame_start = self.frame_callback = None
+        self.viewport().unsetCursor()
+        if self.current_tool == "select":
+            self.setDragMode(QGraphicsView.DragMode.RubberBandDrag)
+
+    def place_panel(self, pos: QPointF):
+        """Ставит ЩР (или розетку шуко) в точку pos."""
+        mw, sc, ctype = self.mw(), self.scene(), self.current_cable_type
+        schuko = ctype == "schuko"
+        size = (PANEL_SIZE // 2 if schuko else PANEL_SIZE) * mw.element_scale
+        rect = QRectF(pos.x() - size / 2, pos.y() - size / 2, size, size)
+        is_pass = not schuko and mw.pass_through_cb.isChecked()
+        num = "" if schuko or is_pass else sc.get_next_panel_number(ctype)
+        panel = PanelRect(rect, ctype, False, num, is_pass)
+        sc.addItem(panel)
+        self.item_added.emit(panel)
+
+    def space_pressed(self):
+        pos = self.cursor_scene_pos
+        if pos is None:
+            return
+        if self.drawing and isinstance(self.temp_item, CableLine):
+            line = self.temp_item.line()
+            line.setP2(pos)
+            self.temp_item.setLine(line)
+            if self.temp_item.length_meters() >= 0.03:
+                self.item_added.emit(self.temp_item)
+            else:
+                self.scene().removeItem(self.temp_item)
+            self.temp_item = None
+            self.drawing = False
+            self.start_point = None
+        self.place_panel(pos)
+        self.mw().renumber_all_panels()
+        self.mw().refresh_cable_list()
+        self.statusBar_msg("ЩР поставлен (Пробел)")
 
     def mw(self):
         """Главное окно приложения (не путать с parent() = контейнер)."""
@@ -1015,6 +1071,14 @@ class PlannerView(QGraphicsView):
             return
 
         scene_pos = self.mapToScene(event.position().toPoint())
+        self.cursor_scene_pos = scene_pos
+        if self.frame_callback:
+            self._frame_start = scene_pos
+            pen = QPen(QColor(0, 122, 255), 2, Qt.PenStyle.DashLine)
+            pen.setCosmetic(True)
+            self._frame_item = self.scene().addRect(QRectF(scene_pos, scene_pos), pen)
+            self._frame_item.setZValue(200)
+            return
         if self.scale_mode:
             self.point_clicked.emit(scene_pos)
             return
@@ -1039,46 +1103,30 @@ class PlannerView(QGraphicsView):
             super().mousePressEvent(event)
             return
 
-        if self.current_tool == "select":
+        # Shift + ЛКМ — рисовать кабель при любом инструменте
+        shift = bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier)
+        tool = "cable" if shift else self.current_tool
+        if tool == "select":
             super().mousePressEvent(event)
             return
 
-        # Кабель: можно начинать с зажатым Shift
         self.drawing = True
         self.start_point = scene_pos
         sc = self.scene()
 
-        if self.current_tool == "cable":
+        if tool == "cable":
             self.temp_item = CableLine(
                 scene_pos, scene_pos, self.current_cable_type,
                 sc.scale_px_per_m, number=0, show_label=False
             )
             sc.addItem(self.temp_item)
             self.setFocus()
-        elif self.current_tool == "panel":
-            el_scale = getattr(self.mw(), "element_scale", 1.0)
-            base = PANEL_SIZE // 2 if self.current_cable_type == "schuko" else PANEL_SIZE
-            size = base * el_scale
-            rect = QRectF(scene_pos.x() - size / 2, scene_pos.y() - size / 2, size, size)
-            if self.current_cable_type == "schuko":
-                num = ""
-                is_pass = False
-            else:
-                is_pass = bool(
-                    getattr(self.mw(), "pass_through_cb", None)
-                    and self.mw().pass_through_cb.isChecked()
-                )
-                num = "" if is_pass else sc.get_next_panel_number(self.current_cable_type)
-            self.temp_item = PanelRect(rect, self.current_cable_type, False, num, is_pass)
-            sc.addItem(self.temp_item)
+        elif tool == "panel":
             self.drawing = False
-            self.item_added.emit(self.temp_item)
-            self.temp_item = None
-            if hasattr(self.mw(), "renumber_all_panels"):
-                self.mw().renumber_all_panels()
-            if hasattr(self.mw(), "refresh_cable_list"):
-                self.mw().refresh_cable_list()
-        elif self.current_tool == "pants":
+            self.place_panel(scene_pos)
+            self.mw().renumber_all_panels()
+            self.mw().refresh_cable_list()
+        elif tool == "pants":
             self.temp_item = PantsItem(scene_pos, self.current_cable_type, size=int(PANEL_SIZE * 1.05))
             sc.addItem(self.temp_item)
             self.drawing = False
@@ -1086,15 +1134,12 @@ class PlannerView(QGraphicsView):
             self.temp_item = None
             if hasattr(self.mw(), "refresh_cable_list"):
                 self.mw().refresh_cable_list()
-        elif self.current_tool == "channel":
+        elif tool == "channel":
             rect = QRectF(scene_pos.x(), scene_pos.y(), 2, 2)
-            kind = "outdoor"
-            mw = self.mw()
-            if mw is not None and hasattr(mw, "kk_kind_combo"):
-                kind = mw.kk_kind_combo.currentData() or "outdoor"
+            kind = getattr(self.mw(), "kk_kind", "outdoor")
             self.temp_item = ChannelItem(rect, kind=kind)
             sc.addItem(self.temp_item)
-        elif self.current_tool == "power":
+        elif tool == "power":
             self.temp_item = PowerPoint(scene_pos, radius=10)
             sc.addItem(self.temp_item)
             self.drawing = False
@@ -1102,7 +1147,7 @@ class PlannerView(QGraphicsView):
             self.temp_item = None
             if hasattr(self.mw(), "refresh_cable_list"):
                 self.mw().refresh_cable_list()
-        elif self.current_tool == "text":
+        elif tool == "text":
             self.drawing = False
             if hasattr(self.mw(), "place_text"):
                 self.mw().place_text(scene_pos)
@@ -1116,14 +1161,18 @@ class PlannerView(QGraphicsView):
             return
         scene_pos = self.mapToScene(event.position().toPoint())
         self.mouse_moved.emit(scene_pos)
+        self.cursor_scene_pos = scene_pos
+        if self._frame_item is not None:
+            self._frame_item.setRect(QRectF(self._frame_start, scene_pos).normalized())
+            return
         if not self.drawing or self.temp_item is None:
             super().mouseMoveEvent(event)
             return
-        if self.current_tool == "cable":
+        if isinstance(self.temp_item, CableLine):
             line = self.temp_item.line()
             line.setP2(scene_pos)
             self.temp_item.setLine(line)
-        elif self.current_tool == "channel":
+        elif isinstance(self.temp_item, ChannelItem):
             start = self.start_point
             x1 = min(start.x(), scene_pos.x())
             y1 = min(start.y(), scene_pos.y())
@@ -1136,6 +1185,12 @@ class PlannerView(QGraphicsView):
             self._panning = False
             self._pan_last = None
             self.unsetCursor()
+            return
+        if event.button() == Qt.MouseButton.LeftButton and self._frame_item is not None:
+            rect, done = self._frame_item.rect(), self.frame_callback
+            self.cancel_frame()
+            if rect.width() > 5 and rect.height() > 5:
+                done(rect)
             return
         if event.button() != Qt.MouseButton.LeftButton or not self.drawing:
             super().mouseReleaseEvent(event)
@@ -1177,29 +1232,6 @@ class PlannerView(QGraphicsView):
         super().mouseDoubleClickEvent(event)
 
     def keyPressEvent(self, event):
-        # Пробел во время рисования кабеля (с Shift) — поставить ЩР в конец линии
-        if event.key() == Qt.Key.Key_Space and self.drawing and isinstance(self.temp_item, CableLine):
-            sc = self.scene()
-            line = self.temp_item.line()
-            end = QPointF(line.x2(), line.y2())
-            ctype = self.current_cable_type
-            size = PANEL_SIZE // 2 if ctype == "schuko" else PANEL_SIZE
-            rect = QRectF(end.x() - size / 2, end.y() - size / 2, size, size)
-            num = "" if ctype == "schuko" else sc.get_next_panel_number(ctype)
-            panel = PanelRect(rect, ctype, False, num)
-            sc.addItem(panel)
-            self.item_added.emit(panel)
-            if self.temp_item.length_meters() >= 0.03:
-                self.item_added.emit(self.temp_item)
-            else:
-                sc.removeItem(self.temp_item)
-            self.temp_item = None
-            self.drawing = False
-            self.start_point = None
-            if hasattr(self.mw(), "refresh_cable_list"):
-                self.mw().refresh_cable_list()
-            self.statusBar_msg("ЩР / Шуко поставлен (Пробел)")
-            return
         # Выбор цвета клавишами 1–6
         text = event.text()
         if text in KEY_TO_TYPE:
@@ -1242,6 +1274,7 @@ class PlannerView(QGraphicsView):
                 if hasattr(self.mw(), "refresh_cable_list"):
                     self.mw().refresh_cable_list()
         elif event.key() == Qt.Key.Key_Escape:
+            self.cancel_frame()
             self.current_tool = "select"
             self.scale_mode = False
             self.setDragMode(QGraphicsView.DragMode.RubberBandDrag)
@@ -1444,11 +1477,8 @@ class MainWindow(QMainWindow):
         act_redo.triggered.connect(self._redo)
         self.addAction(act_redo)
 
-        # Пробел — глобально (чтобы работал даже без фокуса на view)
-        from PySide6.QtGui import QShortcut
-        self._space_shortcut = QShortcut(QKeySequence(Qt.Key.Key_Space), self)
-        self._space_shortcut.setContext(Qt.ShortcutContext.ApplicationShortcut)
-        self._space_shortcut.activated.connect(self._space_place_panel)
+        # Пробел — ЩР под курсором; в полях ввода работает как обычный пробел
+        QApplication.instance().installEventFilter(self)
 
         self._autosave_timer = QTimer(self)
         self._autosave_timer.setInterval(AUTOSAVE_INTERVAL_MS)
@@ -1598,6 +1628,7 @@ class MainWindow(QMainWindow):
 
     def _create_toolbar(self):
         tb = QToolBar("Инструменты")
+        self.main_toolbar = tb
         tb.setIconSize(QSize(20, 20))
         tb.setMovable(False)
         self.addToolBar(tb)
@@ -1644,19 +1675,24 @@ class MainWindow(QMainWindow):
             a.setToolTip(tip)
             a.triggered.connect(lambda checked, k=key: self.set_tool(k))
             self.tool_group.addAction(a)
-            tb.addAction(a)
+            if key != "channel":
+                tb.addAction(a)
             self.tool_actions[key] = a
         self.tool_actions["select"].setChecked(True)
         self.act_select = self.tool_actions["select"]
 
-        # тип КК: уличный (по умолчанию) / офисный
-        tb.addWidget(QLabel(" КК:"))
-        self.kk_kind_combo = QComboBox()
-        self.kk_kind_combo.addItem("Уличный", "outdoor")
-        self.kk_kind_combo.addItem("Офисный", "office")
-        self.kk_kind_combo.setCurrentIndex(0)
-        self.kk_kind_combo.setToolTip("Уличный — жёлто-чёрный; офисный — жёлто-серый")
-        tb.addWidget(self.kk_kind_combo)
+        # КК — выпадающая кнопка с выбором типа
+        self.kk_kind = "outdoor"
+        self.kk_button = QToolButton()
+        self.kk_button.setCheckable(True)
+        self.kk_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        kk_menu = QMenu(self.kk_button)
+        for kind, title in (("outdoor", "Уличный"), ("office", "Офисный")):
+            kk_menu.addAction(title, lambda k=kind: self.choose_channel(k))
+        self.kk_button.setMenu(kk_menu)
+        self.kk_button.setText("▬ КК: Уличный")
+        self.tool_actions["channel"].toggled.connect(self.kk_button.setChecked)
+        tb.insertWidget(self.tool_actions["power"], self.kk_button)
 
         tb.addSeparator()
         act_scale = QAction("📏 Масштаб", self)
@@ -1701,10 +1737,18 @@ class MainWindow(QMainWindow):
         act_undo.triggered.connect(self._undo)
         tb.addAction(act_undo)
 
+    def choose_channel(self, kind: str):
+        self.kk_kind = kind
+        self.kk_button.setText("▬ КК: " + ("Уличный" if kind == "outdoor" else "Офисный"))
+        self.tool_actions["channel"].setChecked(True)
+        self.kk_button.setChecked(True)
+        self.set_tool("channel")
+
     def _create_type_bar(self):
         """Панель цветных плашек в рамках (iOS)"""
         bar = QToolBar("Тип кабеля / ЩР")
         bar.setMovable(False)
+        self.addToolBarBreak()  # цвета отдельной строкой, чтобы кнопки не прятались
         self.addToolBar(Qt.ToolBarArea.TopToolBarArea, bar)
 
         frame = QFrame()
@@ -1806,32 +1850,14 @@ class MainWindow(QMainWindow):
                 item.setScale(self.element_scale)
         self.statusBar().showMessage(f"Масштаб элементов: {int(self.element_scale * 100)}%")
 
-    def _space_place_panel(self):
-        """Пробел: ЩР в конец рисуемого кабеля (работает глобально)."""
-        view = self.view
-        if not view.drawing or not isinstance(view.temp_item, CableLine):
-            return
-        sc = self.scene
-        line = view.temp_item.line()
-        end = QPointF(line.x2(), line.y2())
-        ctype = view.current_cable_type
-        size = (PANEL_SIZE // 2 if ctype == "schuko" else PANEL_SIZE) * self.element_scale
-        rect = QRectF(end.x() - size / 2, end.y() - size / 2, size, size)
-        num = "" if ctype == "schuko" else sc.get_next_panel_number(ctype)
-        is_pass = self.pass_through_cb.isChecked() and ctype != "schuko"
-        panel = PanelRect(rect, ctype, False, num, is_pass)
-        sc.addItem(panel)
-        view.item_added.emit(panel)
-        if view.temp_item.length_meters() >= 0.03:
-            view.item_added.emit(view.temp_item)
-        else:
-            sc.removeItem(view.temp_item)
-        view.temp_item = None
-        view.drawing = False
-        view.start_point = None
-        self.renumber_all_panels()
-        self.refresh_cable_list()
-        self.statusBar().showMessage("ЩР поставлен (Пробел)")
+    def eventFilter(self, obj, event):
+        if (event.type() == QEvent.Type.KeyPress and event.key() == Qt.Key.Key_Space
+                and not event.isAutoRepeat()
+                and QApplication.activeModalWidget() is None
+                and (self.view.drawing or self.view.viewport().underMouse())):
+            self.view.space_pressed()
+            return True
+        return super().eventFilter(obj, event)
 
     def renumber_all_panels(self):
         """Отдельная нумерация по каждому типу ЩР после удалений/смен типа."""
@@ -1864,12 +1890,27 @@ class MainWindow(QMainWindow):
                 self.scene.next_panel_numbers[ptype] = 1
 
     def _create_docks(self):
-        # Подсчёт убран — больше места для схемы.
-        # Скрытые виджеты нужны для внутренней логики списка/сметы.
         self.cable_list = QListWidget()
         self.cable_list.hide()
         self.summary_label = QLabel("")
-        self.summary_label.hide()
+        self.summary_label.setTextFormat(Qt.TextFormat.RichText)
+        self.summary_label.setAlignment(Qt.AlignmentFlag.AlignTop)
+        self.summary_label.setStyleSheet(
+            "background: #FFFFFF; color: #000000; padding: 10px; font-size: 13px;")
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setWidget(self.summary_label)
+        self.summary_dock = QDockWidget("Оборудование", self)
+        self.summary_dock.setWidget(scroll)
+        self.summary_dock.setMinimumWidth(230)
+        self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.summary_dock)
+        toggle = self.summary_dock.toggleViewAction()
+        toggle.setText("📊 Сводка")
+        toggle.setToolTip("Показать / скрыть список оборудования справа (F2)")
+        toggle.setShortcut(QKeySequence("F2"))
+        self.main_toolbar.insertAction(self.tool_actions["select"], toggle)
+        self.refresh_cable_list()
+        self._dirty = False
 
     def _create_statusbar(self):
         self.coord_label = QLabel("X: 0  Y: 0")
@@ -2225,6 +2266,8 @@ class MainWindow(QMainWindow):
             and not getattr(it, "_auto_schuko_end", False)
         ]
         panel_pts = [p.center_point() for p in panels]
+        panel_pts += [it.center_point() for it in self.scene.items()
+                      if isinstance(it, PantsItem)]
 
         runs = self._build_cable_runs()
 
@@ -2397,78 +2440,33 @@ class MainWindow(QMainWindow):
             lw.setData(Qt.ItemDataRole.UserRole, item)
             self.cable_list.addItem(lw)
 
-        # Структура: отдельно кабели, щиты, шуко, штаны, КК
-        lines = ["══ КАБЕЛИ ══"]
-        total_cable = 0
-        # группировка: тип + длина → количество кусков
-        cable_groups = defaultdict(int)  # (type, meters) -> count
+        # сводка справа: цвет, название, количество
+        meters = defaultdict(float)
         for run in runs:
-            if run["type"] == "schuko":
-                continue
-            m = round_meters(run["length"])
-            if m <= 0:
-                continue
-            cable_groups[(run["type"], m)] += 1
-            total_cable += m
-        for (key, m), cnt in sorted(
-            cable_groups.items(),
-            key=lambda x: (TYPE_ORDER.index(x[0][0]) if x[0][0] in TYPE_ORDER else 99, -x[0][1])
-        ):
-            name = CABLE_TYPES.get(key, {}).get("full", key)
-            if cnt > 1:
-                lines.append(f"  {name} {m}м: {cnt} шт")
-            else:
-                lines.append(f"  {name}: {m} м")
+            meters[run["type"]] += run["length"]
+        rows = []
 
-        lines.append("")
-        lines.append("══ ЩИТЫ ══")
-        total_panels = 0
+        def add(color, text):
+            rows.append(f'<p><span style="color:{color.name()}; font-size:18px;">■</span> '
+                        f'{text}</p>')
+
         for key in TYPE_ORDER:
-            if key == "schuko":
-                continue
-            cnt = panel_counts.get(key, 0)
-            if cnt > 0:
-                lines.append(f"  ЩР {CABLE_TYPES[key]['name']}: {cnt} шт")
-                total_panels += cnt
-        if total_panels == 0:
-            lines.append("  —")
+            info = CABLE_TYPES[key]
+            m = round_meters(meters.get(key, 0))
+            if m:
+                add(info["color"], f'{info["full"]}: <b>{m} м</b> {reserve_text(m)}')
+            if panel_counts.get(key):
+                title = "Розетки шуко" if key == "schuko" else f'ЩР {info["name"]}'
+                add(info["color"], f'{title}: <b>{panel_counts[key]} шт</b>')
+            if pants_counts.get(key):
+                add(info["color"], f'Штаны {info["name"]}: <b>{pants_counts[key]} шт</b>')
+        for kind, title, color in (("outdoor", "КК уличный", QColor(255, 220, 0)),
+                                   ("office", "КК офисный", QColor(140, 140, 140))):
+            m = round_meters(sum(ln for it, ln in channel_items if it.kind == kind))
+            if m:
+                add(color, f'{title}: <b>{m} м</b> {reserve_text(m)}')
+        self.summary_label.setText("".join(rows) or "Пока ничего не нарисовано")
 
-        lines.append("")
-        lines.append("══ ШУКО ══")
-        schuko_panels = panel_counts.get("schuko", 0)
-        if schuko_len > 0.05:
-            lines.append(f"  Шуко (длина): {round_meters(schuko_len)} м")
-            total_cable += round_meters(schuko_len)
-        if schuko_panels:
-            lines.append(f"  Шуко (розетки): {schuko_panels} шт")
-        if schuko_len <= 0.05 and not schuko_panels:
-            lines.append("  —")
-
-        lines.append("")
-        lines.append("══ ШТАНЫ ══")
-        total_pants = 0
-        for key in TYPE_ORDER:
-            cnt = pants_counts.get(key, 0)
-            if cnt > 0:
-                lines.append(f"  Штаны {CABLE_TYPES[key]['name']}: {cnt} шт")
-                total_pants += cnt
-        if total_pants == 0:
-            lines.append("  —")
-
-        lines.append("")
-        lines.append("══ КК ══")
-        ch_round = round_meters(channel_len) if channel_len > 0.05 else 0
-        if ch_round:
-            lines.append(f"  Кабельный канал: {ch_round} м")
-        else:
-            lines.append("  —")
-
-        lines.append("")
-        lines.append(f"▸ Всего кабеля: {total_cable} м")
-        lines.append(f"▸ Щитов: {total_panels} шт")
-        if total_pants:
-            lines.append(f"▸ Штанов: {total_pants} шт")
-        self.summary_label.setText("\n".join(lines))
         # сохранить для сметы / списка
         self._last_runs = runs
         self._last_panel_counts = dict(panel_counts)
@@ -2487,12 +2485,9 @@ class MainWindow(QMainWindow):
             self.undo_stack.push(cmd)
         self.refresh_cable_list()
 
-    def _pale_hex(self, color: QColor) -> str:
-        """Бледный фон для строки Excel по цвету кабеля."""
-        r = min(255, int(color.red() * 0.35 + 220))
-        g = min(255, int(color.green() * 0.35 + 220))
-        b = min(255, int(color.blue() * 0.35 + 220))
-        return f"{r:02X}{g:02X}{b:02X}"
+    def _fill_hex(self, color: QColor) -> str:
+        """Заливка строки Excel — тот же цвет, что на схеме."""
+        return color.name()[1:].upper()
 
     def build_equipment_list(self):
         """Список оборудования в Excel — по типам, бледные цвета, чёрный текст."""
@@ -2532,7 +2527,7 @@ class MainWindow(QMainWindow):
             ws.append([f"Дата: {self.event_date_edit.text()}"])
             ws.append([f"Дней: {int(self.days_spin.value())}"])
             ws.append([])
-            ws.append(["Оборудование", "Кол-во", "Ед."])
+            ws.append(["Оборудование", "Кол-во (запас 7–10%)", "Ед."])
             for c in ws[6]:
                 c.font = bold
                 c.fill = PatternFill("solid", fgColor="EEEEEE")
@@ -2543,9 +2538,13 @@ class MainWindow(QMainWindow):
                 ws.append([name, qty, unit])
                 r = ws.max_row
                 fill = PatternFill("solid", fgColor=fill_hex)
+                if unit == "м":
+                    ws.cell(r, 2).number_format = f'0" {reserve_text(qty)}"'
+                c = QColor("#" + fill_hex)
+                light = c.red() * 0.299 + c.green() * 0.587 + c.blue() * 0.114 > 110
                 for col in range(1, 4):
                     cell = ws.cell(r, col)
-                    cell.font = black
+                    cell.font = black if light else Font(name="Arial", size=11, color="FFFFFF")
                     cell.fill = fill
                     cell.border = thin
 
@@ -2558,7 +2557,7 @@ class MainWindow(QMainWindow):
                 if m <= 0:
                     continue
                 info = CABLE_TYPES[key]
-                add_row(info["full"], m, "м", self._pale_hex(info["color"]))
+                add_row(info["full"], m, "м", self._fill_hex(info["color"]))
 
             # Щиты
             for key in TYPE_ORDER:
@@ -2567,12 +2566,12 @@ class MainWindow(QMainWindow):
                 cnt = panel_counts.get(key, 0)
                 if cnt:
                     info = CABLE_TYPES[key]
-                    add_row(f"ЩР {info['name']}", cnt, "шт", self._pale_hex(info["color"]))
+                    add_row(f"ЩР {info['name']}", cnt, "шт", self._fill_hex(info["color"]))
 
             # Шуко розетки
             sc = panel_counts.get("schuko", 0)
             if sc:
-                add_row("Переходник SCHUKO", sc, "шт", "E8E8E8")
+                add_row("Переходник SCHUKO", sc, "шт", self._fill_hex(CABLE_TYPES["schuko"]["color"]))
 
             # Штаны
             for key in TYPE_ORDER:
@@ -2580,15 +2579,15 @@ class MainWindow(QMainWindow):
                 if cnt:
                     info = CABLE_TYPES.get(key, {})
                     add_row(f"Штаны {info.get('name', key)}", cnt, "шт",
-                            self._pale_hex(info.get("color", QColor(200, 200, 200))))
+                            self._fill_hex(info.get("color", QColor(200, 200, 200))))
 
             # КК — белый фон
             ch = round_meters(channel_len)
             if ch:
-                add_row("КК (кабельный канал)", ch, "м", "FFFFFF")
+                add_row("КК (кабельный канал)", ch, "м", "FFDC00")
 
             ws.column_dimensions["A"].width = 40
-            ws.column_dimensions["B"].width = 12
+            ws.column_dimensions["B"].width = 22
             ws.column_dimensions["C"].width = 8
             wb.save(path)
             self._msg_info("Список", f"Список оборудования сохранён:\n{path}")
@@ -2671,8 +2670,9 @@ class MainWindow(QMainWindow):
         for row, qty in quantities.items():
             ws.cell(row, 4, qty)                      # D: кол-во
             ws.cell(row, 7, self.period_coeff())      # G: коэффициент
-        # убрать всё, чего нет на схеме, и дежурного (строка 45)
-        self._trim_estimate(ws, {r for r, q in quantities.items() if not q} | {45})
+        ws["G45"] = days                              # дежурный — каждый день
+        # убрать всё, чего нет на схеме
+        self._trim_estimate(ws, {r for r, q in quantities.items() if not q})
         wb.save(path)
 
     def _trim_estimate(self, ws, drop: set):
@@ -2992,95 +2992,89 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(f"Загружен: {path}")
         QMessageBox.information(self, "Проект", f"Загружен:\n{path}")
 
-    def export_png(self):
-        path, _ = QFileDialog.getSaveFileName(
-            self, "Экспорт PNG",
-            str(Path.home() / f"{self.project_basename()}.png"),
-            "PNG (*.png)"
-        )
-        if not path:
-            return
-        if not path.lower().endswith(".png"):
-            path += ".png"
-        try:
-            rect = self.scene.sceneRect()
-            if rect.width() < 1 or rect.height() < 1:
-                QMessageBox.warning(self, "PNG", "Сцена пуста")
+    def _choose_area(self, save):
+        """Спрашивает «весь план / рамка» и вызывает save(rect)."""
+        box = QMessageBox(self)
+        box.setWindowTitle("Что сохранить?")
+        box.setText("Сохранить весь план или выделенную рамку?")
+        box.setStyleSheet(
+            "QMessageBox, QLabel { background: #FFFFFF; color: #000000; }"
+            "QPushButton { background: #FFFFFF; color: #000000; border: 1px solid #CCCCCC;"
+            " padding: 6px 14px; border-radius: 6px; }")
+        whole = box.addButton("Весь план", QMessageBox.ButtonRole.AcceptRole)
+        frame = box.addButton("Указать рамку", QMessageBox.ButtonRole.ActionRole)
+        box.addButton("Отмена", QMessageBox.ButtonRole.RejectRole)
+        box.exec()
+        if box.clickedButton() is whole:
+            rect = self.scene.itemsBoundingRect()
+            if rect.isEmpty():
+                QMessageBox.warning(self, "Экспорт", "Сцена пуста")
                 return
-            scale = 2.0
-            w = max(1, int(rect.width() * scale))
-            h = max(1, int(rect.height() * scale))
-            image = QImage(w, h, QImage.Format.Format_ARGB32)
-            image.fill(Qt.GlobalColor.white)
-            painter = QPainter(image)
-            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-            painter.scale(scale, scale)
-            self.scene.render(painter, QRectF(0, 0, rect.width(), rect.height()), rect)
-            painter.end()
-            if image.save(path, "PNG", 95):
-                self.statusBar().showMessage(f"PNG: {path}")
-                QMessageBox.information(self, "PNG", f"Сохранено:\n{path}")
-            else:
-                QMessageBox.warning(self, "Ошибка", f"Не удалось записать файл:\n{path}")
-        except Exception as e:
-            QMessageBox.critical(self, "Ошибка PNG", str(e))
+            save(rect.adjusted(-10, -10, 10, 10))
+        elif box.clickedButton() is frame:
+            self.statusBar().showMessage("Обведите мышью нужную область (Esc — отмена)")
+            self.view.setFocus()
+            self.view.start_frame(save)
+
+    def export_png(self):
+        self._choose_area(self._save_png)
 
     def export_pdf(self):
+        self._choose_area(self._save_pdf)
+
+    def _ask_export_path(self, ext: str) -> str:
         path, _ = QFileDialog.getSaveFileName(
-            self, "Экспорт PDF (Acrobat)",
-            str(Path.home() / f"{self.project_basename()}.pdf"),
-            "PDF (*.pdf)"
+            self, f"Экспорт {ext.upper()}",
+            str(Path.home() / f"{self.project_basename()}.{ext}"),
+            f"{ext.upper()} (*.{ext})"
         )
+        if path and not path.lower().endswith("." + ext):
+            path += "." + ext
+        return path
+
+    def _save_png(self, rect: QRectF):
+        path = self._ask_export_path("png")
         if not path:
             return
-        if not path.lower().endswith(".pdf"):
-            path += ".pdf"
-        try:
-            rect = self.scene.sceneRect()
-            if rect.width() < 1 or rect.height() < 1:
-                QMessageBox.warning(self, "PDF", "Сцена пуста")
-                return
-            printer = QPrinter(QPrinter.PrinterMode.HighResolution)
-            printer.setOutputFormat(QPrinter.OutputFormat.PdfFormat)
-            printer.setOutputFileName(path)
-            printer.setPageSize(QPageSize(QPageSize.PageSizeId.A3))
-            try:
-                printer.setPageOrientation(QPageLayout.Orientation.Landscape)
-            except Exception:
-                pass
-            # margins: units = QPageLayout.Unit (не QPrinter.Unit)
-            try:
-                printer.setPageMargins(
-                    QMarginsF(10, 10, 10, 10),
-                    QPageLayout.Unit.Millimeter
-                )
-            except Exception:
-                try:
-                    printer.setPageMargins(QMarginsF(10, 10, 10, 10))
-                except Exception:
-                    pass
-            painter = QPainter(printer)
-            if not painter.isActive():
-                QMessageBox.critical(self, "PDF", "Не удалось создать PDF (painter inactive)")
-                return
-            painter.setRenderHint(QPainter.RenderHint.Antialiasing)
-            try:
-                page_rect = printer.pageRect(QPageLayout.Unit.DevicePixel)
-            except Exception:
-                page_rect = printer.pageRect(QPrinter.Unit.DevicePixel)
-            scale = min(page_rect.width() / max(rect.width(), 1),
-                        page_rect.height() / max(rect.height(), 1)) * 0.95
-            painter.translate(
-                (page_rect.width() - rect.width() * scale) / 2,
-                (page_rect.height() - rect.height() * scale) / 2
-            )
-            painter.scale(scale, scale)
-            self.scene.render(painter, QRectF(rect), rect)
-            painter.end()
-            self.statusBar().showMessage(f"PDF: {path}")
-            QMessageBox.information(self, "PDF", f"Сохранено:\n{path}")
-        except Exception as e:
-            QMessageBox.critical(self, "Ошибка PDF", str(e))
+        self.scene.clearSelection()
+        scale = min(2.0, 12000 / max(rect.width(), rect.height()))
+        image = QImage(int(rect.width() * scale), int(rect.height() * scale),
+                       QImage.Format.Format_ARGB32)
+        image.fill(Qt.GlobalColor.white)
+        painter = QPainter(image)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        self.scene.render(painter, QRectF(image.rect()), rect)
+        painter.end()
+        if image.save(path, "PNG"):
+            self._msg_info("PNG", f"Сохранено:\n{path}")
+        else:
+            self._msg_error("PNG", f"Не удалось записать файл:\n{path}")
+
+    def _save_pdf(self, rect: QRectF):
+        path = self._ask_export_path("pdf")
+        if not path:
+            return
+        self.scene.clearSelection()
+        printer = QPrinter(QPrinter.PrinterMode.HighResolution)
+        printer.setOutputFormat(QPrinter.OutputFormat.PdfFormat)
+        printer.setOutputFileName(path)
+        printer.setPageSize(QPageSize(QPageSize.PageSizeId.A3))
+        landscape = rect.width() >= rect.height()
+        printer.setPageOrientation(QPageLayout.Orientation.Landscape if landscape
+                                   else QPageLayout.Orientation.Portrait)
+        printer.setPageMargins(QMarginsF(10, 10, 10, 10), QPageLayout.Unit.Millimeter)
+        painter = QPainter(printer)
+        if not painter.isActive():
+            self._msg_error("PDF", f"Не удалось записать файл:\n{path}")
+            return
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        page = printer.pageRect(QPrinter.Unit.DevicePixel)
+        scale = min(page.width() / rect.width(), page.height() / rect.height())
+        w, h = rect.width() * scale, rect.height() * scale
+        target = QRectF((page.width() - w) / 2, (page.height() - h) / 2, w, h)
+        self.scene.render(painter, target, rect)
+        painter.end()
+        self._msg_info("PDF", f"Сохранено:\n{path}")
 
 
 def main():
