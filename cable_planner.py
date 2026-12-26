@@ -56,7 +56,7 @@ except ImportError:
         HAS_PYMUPDF = False
 
 # Версия приложения (отображается в заголовке окна)
-APP_VERSION = "1.5.0"
+APP_VERSION = "1.6.0"
 
 # Порог «концы рядом» (px) для объединения сегментов кабеля
 # Концы линий ближе этого порога (px) — одна линия; 5–7 px уже разные
@@ -532,6 +532,17 @@ class ChannelItem(QGraphicsRectItem):
                    data.get("kind", "outdoor"))
 
 
+def bolt_path(cx: float, cy: float, s: float) -> QPainterPath:
+    """Молния, центр которой точно совпадает с (cx, cy); s — половина высоты."""
+    pts = [(0.15, -1), (-0.30, 0.10), (0.0, 0.10), (-0.15, 1), (0.30, -0.10), (0.0, -0.10)]
+    path = QPainterPath()
+    path.addPolygon(QPolygonF([QPointF(x * s, y * s) for x, y in pts]))
+    path.closeSubpath()
+    c = path.boundingRect().center()
+    path.translate(cx - c.x(), cy - c.y())
+    return path
+
+
 class PowerPoint(QGraphicsItemGroup):
     """Круг с явной молнией — точка питания"""
     def __init__(self, center: QPointF, radius=12, parent=None):
@@ -549,15 +560,7 @@ class PowerPoint(QGraphicsItemGroup):
         self.addToGroup(circle)
 
         # крупная молния
-        path = QPainterPath()
-        s = radius * 0.75
-        path.moveTo(s * 0.15, -s)
-        path.lineTo(-s * 0.25, -s * 0.05)
-        path.lineTo(s * 0.05, -s * 0.05)
-        path.lineTo(-s * 0.15, s)
-        path.lineTo(s * 0.35, s * 0.05)
-        path.lineTo(s * 0.05, s * 0.05)
-        path.closeSubpath()
+        path = bolt_path(0, 0, radius * 0.75)
         bolt = QGraphicsPathItem(path)
         bolt.setBrush(QBrush(QColor(20, 20, 20)))
         bolt.setPen(QPen(QColor(0, 0, 0), 1))
@@ -709,10 +712,9 @@ class LegendItem(QGraphicsItemGroup):
                 circ.setBrush(QBrush(QColor(255, 210, 0)))
                 circ.setPen(QPen(QColor(160, 80, 0), 1.5))
                 self.addToGroup(circ)
-                bolt = QGraphicsTextItem("⚡")
-                bolt.setFont(QFont("Arial", 8, QFont.Weight.Bold))
-                bolt.setDefaultTextColor(QColor(180, 60, 0))
-                bolt.setPos(8, y - 2)
+                bolt = QGraphicsPathItem(bolt_path(14, y + 6, 4.8))
+                bolt.setBrush(QBrush(QColor(20, 20, 20)))
+                bolt.setPen(QPen(Qt.PenStyle.NoPen))
                 self.addToGroup(bolt)
             else:
                 swatch = QGraphicsRectItem(8, y, 16, 12)
@@ -1377,6 +1379,12 @@ class MainWindow(QMainWindow):
         self.event_name_edit.setPlaceholderText("Например: Гаражная распродажа")
         self.event_name_edit.setMinimumWidth(220)
         hrow.addWidget(self.event_name_edit, 2)
+        hrow.addWidget(QLabel("Место:"))
+        self.event_place_edit = QLineEdit()
+        hrow.addWidget(self.event_place_edit, 1)
+        hrow.addWidget(QLabel("Заказчик:"))
+        self.customer_edit = QLineEdit()
+        hrow.addWidget(self.customer_edit, 1)
         hrow.addWidget(QLabel("Дата:"))
         self.event_date_edit = QLineEdit()
         self.event_date_edit.setPlaceholderText("2026.12.11")
@@ -2620,79 +2628,53 @@ class MainWindow(QMainWindow):
         box.addButton("ОК", QMessageBox.ButtonRole.AcceptRole)
         box.exec()
 
-    def build_estimate(self):
-        """Смета как в шаблоне: оборудование + услуги + логистика, коэф. по дням."""
+    def _estimate_quantities(self) -> dict:
+        """Строка шаблона сметы -> количество по схеме."""
         self.refresh_cable_list()
-        runs = getattr(self, "_last_runs", [])
-        panel_counts = getattr(self, "_last_panel_counts", {})
-        pants_counts = getattr(self, "_last_pants_counts", {})
-        channel_len = getattr(self, "_last_channel_len", 0)
+        meters = defaultdict(float)
+        for run in getattr(self, "_last_runs", []):
+            meters[run["type"]] += run["length"]
+        panels = getattr(self, "_last_panel_counts", {})
+        channel = defaultdict(float)
+        for it in self.scene.items():
+            if isinstance(it, ChannelItem):
+                side = max(it.rect().width(), it.rect().height())
+                kind = getattr(it, "kind", "outdoor")
+                channel[kind] += side / max(self.scene.scale_px_per_m, 0.01)
+
+        qty = {row: 0 for row in range(26, 43)}
+        for key, row in (("125A", 26), ("63A", 28), ("32A", 30), ("16A", 32),
+                         ("1ph32A", 34), ("schuko", 36)):
+            qty[row] = round_meters(meters.get(key, 0))
+        qty[29] = panels.get("125A", 0)
+        qty[31] = panels.get("63A", 0)
+        qty[33] = sum(panels.get(k, 0) for k in ("32A", "16A", "1ph32A"))
+        qty[35] = panels.get("schuko", 0)
+        qty[37] = panels.get("125A", 0) + panels.get("63A", 0)  # огнетушители
+        qty[38] = round_meters(channel.get("outdoor", 0))
+        qty[39] = round_meters(channel.get("office", 0))
+        return qty
+
+    def _write_estimate(self, path: str):
+        """Заполняет шаблон smeta_template.xlsx; оформление и формулы из шаблона."""
+        from openpyxl import load_workbook
+        wb = load_workbook(Path(__file__).with_name("smeta_template.xlsx"))
+        ws = wb.active
         days = max(1, int(self.days_spin.value()))
-        coeff = self.period_coeff()  # оборудование
 
-        # названия и цены как в референсе
-        CABLE_NAME = {
-            "125A": ("Кабель КГтп 1*95 с фишками Power Lock (м)", 45),
-            "63A": ("Кабель КГтп 5х25 с фишками (3Р+N+E)(м)", 70),
-            "32A": ("Кабель КГтп 5х10 с фишками (3Р+N+E)(м)", 45),
-            "16A": ("Кабель КГтп 5х6 с фишками (3Р+N+E)(м)", 25),
-            "1ph32A": ("Кабель КГтп 5х2,5 с фишками (3Р+N+E)(м)", 17),
-            "schuko": ("Кабель КГ 3х2,5, разъем SCHUKO (м)", 10),
-        }
-        PANEL_NAME = {
-            "125A": ("ЩР мобильный 125А(шт)", 6500),
-            "63A": ("ЩР мобильный 63А(шт)", 3500),
-            "32A": ("ЩР мобильный 32А(шт)", 1000),
-            "16A": ("ЩР мобильный 32А(шт)", 1000),
-            "1ph32A": ("ЩР мобильный 32А(шт)", 1000),
-        }
+        ws["E20"] = self.event_name_edit.text()
+        ws["E21"] = self.event_place_edit.text()
+        ws["E22"] = self.event_date_edit.text()
+        ws["E23"] = days
+        ws["E24"] = self.customer_edit.text()
+        for row, qty in self._estimate_quantities().items():
+            ws.cell(row, 4, qty)                      # D: кол-во
+            ws.cell(row, 7, self.period_coeff())      # G: коэффициент
+        ws["G47"] = days                              # дежурный — каждый день
+        wb.save(path)
 
-        equip = []  # name, qty, price
-        meters_by = defaultdict(float)
-        for run in runs:
-            meters_by[run["type"]] += run["length"]
-        for key in TYPE_ORDER:
-            m = round_meters(meters_by.get(key, 0))
-            if m <= 0:
-                continue
-            name, price = CABLE_NAME.get(key, (CABLE_TYPES[key]["full"], 20))
-            equip.append((name, m, price))
-        for key in TYPE_ORDER:
-            if key == "schuko":
-                continue
-            cnt = panel_counts.get(key, 0)
-            if cnt <= 0:
-                continue
-            name, price = PANEL_NAME.get(key, (f"ЩР {key}", 1000))
-            equip.append((name, cnt, price))
-        sc = panel_counts.get("schuko", 0)
-        if sc:
-            equip.append(("Переходник 16А 380V — SCHUKO", sc, 350))
-        ch = round_meters(channel_len)
-        if ch:
-            # уличный по умолчанию 300, офисный 250 — считаем уличный если есть outdoor
-            outdoor = any(
-                isinstance(it, ChannelItem) and getattr(it, "kind", "outdoor") == "outdoor"
-                for it in self.scene.items()
-            )
-            if outdoor:
-                equip.append(("Кабель-канал (уличный) (шт)", max(1, ch // 1), 300))
-            else:
-                equip.append(("Кабель-канал (офисный) (м)", ch, 250))
-        fire_n = panel_counts.get("125A", 0) + panel_counts.get("63A", 0)
-        if fire_n:
-            equip.append(("Огнетушитель", fire_n, 300))
-
-        # услуги: дежурный каждый день; монтаж/демонтаж коэф 2
-        services = [
-            ("Техник", 6500, 1, 2),          # монтаж+демонтаж
-            ("Дежурный", 8000, 1, days),     # каждый день
-            ("Грузчик", 3000, 1, 2),
-        ]
-        logistics = [
-            ("Доставка", 5000, 1, 2),
-        ]
-
+    def build_estimate(self):
+        """Смета по шаблону заказчика."""
         default = str(Path.home() / f"{self.project_basename()} смета.xlsx")
         path, _ = QFileDialog.getSaveFileName(
             self, "Сохранить смету", default, "Excel (*.xlsx);;Все (*)"
@@ -2702,142 +2684,48 @@ class MainWindow(QMainWindow):
         if not path.lower().endswith(".xlsx"):
             path += ".xlsx"
         try:
-            from openpyxl import Workbook
-            from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
-            wb = Workbook()
-            ws = wb.active
-            ws.title = "Смета"
-            blue = PatternFill("solid", fgColor="1F4E79")
-            light = PatternFill("solid", fgColor="D6EAF8")
-            yellow = PatternFill("solid", fgColor="FFF2CC")
-            coral = PatternFill("solid", fgColor="FF7F50")
-            white_f = Font(bold=True, color="FFFFFF", name="Arial", size=11)
-            bold = Font(bold=True, name="Arial", size=11, color="000000")
-            normal = Font(name="Arial", size=10, color="000000")
-            thin = Border(
-                left=Side(style="thin", color="B0B0B0"),
-                right=Side(style="thin", color="B0B0B0"),
-                top=Side(style="thin", color="B0B0B0"),
-                bottom=Side(style="thin", color="B0B0B0"),
-            )
-
-            ws.merge_cells("A1:G1")
-            ws["A1"] = "СПЕЦИФИКАЦИЯ ОБОРУДОВАНИЯ"
-            ws["A1"].font = white_f
-            ws["A1"].fill = blue
-            ws["A1"].alignment = Alignment(horizontal="center")
-            ws["A2"] = "МЕРОПРИЯТИЕ:"
-            ws["B2"] = self.event_name_edit.text()
-            ws["A3"] = "ДАТА ПРОВЕДЕНИЯ МЕРОПРИЯТИЯ:"
-            ws["B3"] = self.event_date_edit.text()
-            ws["A4"] = "КОЛИЧЕСТВО ДНЕЙ (СМЕН):"
-            ws["B4"] = days
-            ws["A5"] = "КОЭФФИЦИЕНТ ОБОРУДОВАНИЯ:"
-            ws["B5"] = coeff
-            for r in range(2, 6):
-                ws.cell(r, 1).font = bold
-                ws.cell(r, 2).font = normal
-
-            headers = ["№", "Оборудование", "Кол-во", "Стоимость, руб.",
-                       "Итого за 1 день, руб.", "Коэфф-т", "Итого за весь период, руб."]
-            hr = 7
-            for col, h in enumerate(headers, 1):
-                cell = ws.cell(hr, col, h)
-                cell.font = white_f
-                cell.fill = blue
-                cell.border = thin
-                cell.alignment = Alignment(horizontal="center", wrap_text=True)
-
-            total_eq = 0
-            for i, (name, qty, price) in enumerate(equip, 1):
-                day_sum = qty * price
-                period = day_sum * coeff
-                total_eq += period
-                vals = [i, name, qty, price, day_sum, coeff, period]
-                r = hr + i
-                for col, v in enumerate(vals, 1):
-                    cell = ws.cell(r, col, v)
-                    cell.font = normal
-                    cell.border = thin
-                    if i % 2 == 0:
-                        cell.fill = light
-            tr = hr + len(equip) + 1
-            ws.cell(tr, 1, "Подитог за оборудование, руб.").font = bold
-            ws.cell(tr, 1).fill = yellow
-            ws.cell(tr, 7, total_eq).font = bold
-            ws.cell(tr, 7).fill = yellow
-
-            # Услуги
-            sr = tr + 2
-            ws.cell(sr, 1, "№").font = white_f
-            ws.cell(sr, 1).fill = blue
-            svc_h = ["№", "Услуги", "Стоимость, руб.", "Кол-во",
-                     "Итого за 1 день, руб.", "Кол-во смен", "Итого за весь период, руб."]
-            for col, h in enumerate(svc_h, 1):
-                cell = ws.cell(sr, col, h)
-                cell.font = white_f
-                cell.fill = blue
-                cell.border = thin
-            total_svc = 0
-            for i, (name, price, qty, shifts) in enumerate(services, 1):
-                day_sum = price * qty
-                period = day_sum * shifts
-                total_svc += period
-                r = sr + i
-                for col, v in enumerate([i, name, price, qty, day_sum, shifts, period], 1):
-                    cell = ws.cell(r, col, v)
-                    cell.font = normal
-                    cell.border = thin
-            tr2 = sr + len(services) + 1
-            ws.cell(tr2, 1, "Подитог за услуги, руб.").font = bold
-            ws.cell(tr2, 1).fill = yellow
-            ws.cell(tr2, 7, total_svc).font = bold
-            ws.cell(tr2, 7).fill = yellow
-
-            # Логистика
-            lr = tr2 + 2
-            for col, h in enumerate(
-                ["№", "Логистика", "Стоимость, руб.", "Кол-во",
-                 "Итого за 1 день, руб.", "Кол-во смен", "Итого за весь период, руб."], 1
-            ):
-                cell = ws.cell(lr, col, h)
-                cell.font = white_f
-                cell.fill = blue
-                cell.border = thin
-            total_log = 0
-            for i, (name, price, qty, shifts) in enumerate(logistics, 1):
-                day_sum = price * qty
-                period = day_sum * shifts
-                total_log += period
-                r = lr + i
-                for col, v in enumerate([i, name, price, qty, day_sum, shifts, period], 1):
-                    cell = ws.cell(r, col, v)
-                    cell.font = normal
-                    cell.border = thin
-            tr3 = lr + len(logistics) + 1
-            ws.cell(tr3, 1, "Подитог за логистику, руб.").font = bold
-            ws.cell(tr3, 1).fill = yellow
-            ws.cell(tr3, 7, total_log).font = bold
-            ws.cell(tr3, 7).fill = yellow
-
-            grand = total_eq + total_svc + total_log
-            usn = grand * (1 / 0.88)  # как в примере ~13.6% к наценке УСН
-            gr = tr3 + 2
-            ws.cell(gr, 1, "ИТОГО ЗА КОМПЛЕКС УСЛУГ, руб.:").font = bold
-            ws.cell(gr, 7, grand).font = bold
-            ws.cell(gr + 1, 1, "ИТОГО ЗА КОМПЛЕКС УСЛУГ, УСН руб.:").font = white_f
-            ws.cell(gr + 1, 1).fill = coral
-            ws.cell(gr + 1, 7, round(usn, 2)).font = white_f
-            ws.cell(gr + 1, 7).fill = coral
-
-            ws.column_dimensions["A"].width = 6
-            ws.column_dimensions["B"].width = 48
-            for col in "CDEFG":
-                ws.column_dimensions[col].width = 14
-            wb.save(path)
-            self._msg_info("Смета", f"Смета сохранена:\n{path}\n\nИтого: {grand:.0f} руб.")
+            self._write_estimate(path)
+            self._msg_info("Смета", f"Смета сохранена:\n{path}")
         except Exception as e:
             self._msg_error("Ошибка сметы", str(e))
+
+    def clear_all(self):
+        reply = QMessageBox.question(
+            self, "Очистить",
+            "Удалить все нарисованные элементы?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
+        )
+        if reply == QMessageBox.StandardButton.Yes:
+            to_remove = []
+            for item in list(self.scene.items()):
+                if not isinstance(item, QGraphicsPixmapItem):
+                    to_remove.append(item)
+            if to_remove:
+                cmd = RemoveItemsCommand(self.scene, to_remove)
+                self.undo_stack.push(cmd)
+            self.scene.legend_item = None
+            self.scene.next_panel_numbers = {k: 1 for k in TYPE_ORDER if k != "schuko"}
+            self.refresh_cable_list()
+
+    def fit_view(self):
+        self.view.fitInView(self.scene.sceneRect(), Qt.AspectRatioMode.KeepAspectRatio)
+
+    def _pixmap_to_b64(self, pixmap: QPixmap) -> str:
+        ba = QByteArray()
+        buf = QBuffer(ba)
+        buf.open(QIODevice.OpenModeFlag.WriteOnly)
+        pixmap.save(buf, "PNG")
+        buf.close()
+        return base64.b64encode(bytes(ba.data())).decode("ascii")
+
+    def _b64_to_pixmap(self, b64: str) -> QPixmap:
+        try:
+            raw = base64.b64decode(b64)
+            pix = QPixmap()
+            pix.loadFromData(raw, "PNG")
+            return pix
+        except Exception:
+            return QPixmap()
 
     def _collect_project_data(self):
         data = {
@@ -2845,6 +2733,8 @@ class MainWindow(QMainWindow):
             "app_version": APP_VERSION,
             "event_name": self.event_name_edit.text(),
             "event_date": self.event_date_edit.text(),
+            "event_place": self.event_place_edit.text(),
+            "customer": self.customer_edit.text(),
             "element_scale": self.element_scale,
             "image_path": self.image_path,
             "bg_rotation": self.scene._bg_rotation,
@@ -3026,6 +2916,8 @@ class MainWindow(QMainWindow):
                 k: n for k in TYPE_ORDER if k != "schuko"
             }
         self.scene.next_cable_number = data.get("next_cable_number", 1)
+        self.event_place_edit.setText(data.get("event_place", ""))
+        self.customer_edit.setText(data.get("customer", ""))
         if data.get("event_name"):
             self.event_name_edit.setText(data["event_name"])
         if data.get("event_date"):
