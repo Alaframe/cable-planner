@@ -56,7 +56,7 @@ except ImportError:
         HAS_PYMUPDF = False
 
 # Версия приложения (отображается в заголовке окна)
-APP_VERSION = "1.6.0"
+APP_VERSION = "1.6.1"
 
 # Порог «концы рядом» (px) для объединения сегментов кабеля
 # Концы линий ближе этого порога (px) — одна линия; 5–7 px уже разные
@@ -2642,17 +2642,18 @@ class MainWindow(QMainWindow):
                 kind = getattr(it, "kind", "outdoor")
                 channel[kind] += side / max(self.scene.scale_px_per_m, 0.01)
 
-        qty = {row: 0 for row in range(26, 43)}
-        for key, row in (("125A", 26), ("63A", 28), ("32A", 30), ("16A", 32),
-                         ("1ph32A", 34), ("schuko", 36)):
-            qty[row] = round_meters(meters.get(key, 0))
-        qty[29] = panels.get("125A", 0)
-        qty[31] = panels.get("63A", 0)
-        qty[33] = sum(panels.get(k, 0) for k in ("32A", "16A", "1ph32A"))
-        qty[35] = panels.get("schuko", 0)
-        qty[37] = panels.get("125A", 0) + panels.get("63A", 0)  # огнетушители
-        qty[38] = round_meters(channel.get("outdoor", 0))
-        qty[39] = round_meters(channel.get("office", 0))
+        qty = {row: 0 for row in range(26, 41)}
+        # тип кабеля -> строка шаблона (1Ф32А идёт в строку 5х6)
+        for key, row in (("125A", 26), ("63A", 28), ("32A", 30), ("1ph32A", 30),
+                         ("16A", 32), ("schuko", 34)):
+            qty[row] += round_meters(meters.get(key, 0))
+        qty[27] = panels.get("125A", 0)
+        qty[29] = panels.get("63A", 0)
+        qty[31] = sum(panels.get(k, 0) for k in ("32A", "16A", "1ph32A"))
+        qty[33] = panels.get("schuko", 0)
+        qty[35] = panels.get("125A", 0) + panels.get("63A", 0)  # огнетушители
+        qty[36] = round_meters(channel.get("outdoor", 0))
+        qty[37] = round_meters(channel.get("office", 0))
         return qty
 
     def _write_estimate(self, path: str):
@@ -2670,7 +2671,7 @@ class MainWindow(QMainWindow):
         for row, qty in self._estimate_quantities().items():
             ws.cell(row, 4, qty)                      # D: кол-во
             ws.cell(row, 7, self.period_coeff())      # G: коэффициент
-        ws["G47"] = days                              # дежурный — каждый день
+        ws["G45"] = days                              # дежурный — каждый день
         wb.save(path)
 
     def build_estimate(self):
