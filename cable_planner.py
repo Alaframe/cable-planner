@@ -32,7 +32,7 @@ from PySide6.QtWidgets import (
     QListWidget, QListWidgetItem, QVBoxLayout, QWidget, QHBoxLayout,
     QPushButton, QStatusBar, QButtonGroup, QFrame, QSizePolicy,
     QScrollArea, QMenu, QDialog, QDialogButtonBox, QSpinBox,
-    QCheckBox, QFormLayout, QLineEdit
+    QCheckBox, QFormLayout, QLineEdit, QComboBox
 )
 from PySide6.QtGui import (
     QPixmap, QPen, QBrush, QColor, QPainter, QFont, QImage, QPageSize,
@@ -56,7 +56,7 @@ except ImportError:
         HAS_PYMUPDF = False
 
 # Версия приложения (отображается в заголовке окна)
-APP_VERSION = "1.4.1"
+APP_VERSION = "1.5.0"
 
 # Порог «концы рядом» (px) для объединения сегментов кабеля
 # Концы линий ближе этого порога (px) — одна линия; 5–7 px уже разные
@@ -162,10 +162,10 @@ class CableLine(QGraphicsLineItem):
             self.label_item = None
         if not self.show_label:
             return
-        meters = round_meters(self.run_meters)
-        # шуко: длина только если > 10 м; без нумерации
-        if self.cable_type == "schuko" and meters <= 10:
+        # на схеме длину шуко не пишем
+        if self.cable_type == "schuko":
             return
+        meters = round_meters(self.run_meters)
         if meters <= 0:
             return
         text = f"{meters}м"
@@ -470,11 +470,12 @@ class EndCap(QGraphicsEllipseItem):
 
 
 class ChannelItem(QGraphicsRectItem):
-    """КК — жёлто-чёрные полосы 45° (как «зебра»), ширина полос фиксирована."""
-    STRIPE = 7  # px, не зависит от длины КК
+    """КК — зебра 45°. Уличный: жёлто-чёрный; офисный: жёлто-серый."""
+    STRIPE = 7
 
-    def __init__(self, rect, parent=None):
+    def __init__(self, rect, kind="outdoor", parent=None):
         super().__init__(rect, parent)
+        self.kind = kind if kind in ("outdoor", "office") else "outdoor"
         self.setFlags(
             QGraphicsRectItem.GraphicsItemFlag.ItemIsSelectable |
             QGraphicsRectItem.GraphicsItemFlag.ItemIsMovable |
@@ -488,13 +489,12 @@ class ChannelItem(QGraphicsRectItem):
         r = self.rect()
         painter.save()
         painter.setClipRect(r)
-        # жёлтый фон
         painter.fillRect(r, QColor(255, 220, 0))
-        # чёрные полосы под 45°
+        # полосы: уличный — чёрные, офисный — серые
+        stripe_color = QColor(20, 20, 20) if self.kind == "outdoor" else QColor(140, 140, 140)
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor(20, 20, 20))
+        painter.setBrush(stripe_color)
         step = self.STRIPE * 2
-        # покрываем диагоналями всю область
         x0 = int(r.left()) - int(r.height()) - step
         x1 = int(r.right()) + int(r.height()) + step
         for x in range(x0, x1, step):
@@ -519,6 +519,7 @@ class ChannelItem(QGraphicsRectItem):
         pos = self.pos()
         return {
             "type": "channel",
+            "kind": self.kind,
             "x": r.x() + pos.x(),
             "y": r.y() + pos.y(),
             "w": r.width(),
@@ -527,7 +528,8 @@ class ChannelItem(QGraphicsRectItem):
 
     @classmethod
     def from_dict(cls, data):
-        return cls(QRectF(data["x"], data["y"], data["w"], data["h"]))
+        return cls(QRectF(data["x"], data["y"], data["w"], data["h"]),
+                   data.get("kind", "outdoor"))
 
 
 class PowerPoint(QGraphicsItemGroup):
@@ -707,6 +709,11 @@ class LegendItem(QGraphicsItemGroup):
                 circ.setBrush(QBrush(QColor(255, 210, 0)))
                 circ.setPen(QPen(QColor(160, 80, 0), 1.5))
                 self.addToGroup(circ)
+                bolt = QGraphicsTextItem("⚡")
+                bolt.setFont(QFont("Arial", 8, QFont.Weight.Bold))
+                bolt.setDefaultTextColor(QColor(180, 60, 0))
+                bolt.setPos(8, y - 2)
+                self.addToGroup(bolt)
             else:
                 swatch = QGraphicsRectItem(8, y, 16, 12)
                 swatch.setBrush(QBrush(color))
@@ -738,7 +745,7 @@ class PlannerScene(QGraphicsScene):
         self.background_item = None
         self.scale_px_per_m = 10.0
         self.grid_step_m = 5.0
-        self.show_grid = True
+        self.show_grid = False  # вместо сетки — легенда
         self.scale_points = []
         self.legend_item = None
         # нумерация щитов отдельно по каждому типу (цвету)
@@ -943,7 +950,7 @@ class PlannerView(QGraphicsView):
             ("cable", "─ Кабель"),
             ("panel", "■ ЩР"),
             ("pants", "▲ Штаны"),
-            ("channel", "▬ Канал"),
+            ("channel", "▬ КК"),
             ("power", "⚡ Питание"),
             ("text", "T Текст"),
         ]
@@ -1079,7 +1086,11 @@ class PlannerView(QGraphicsView):
                 self.mw().refresh_cable_list()
         elif self.current_tool == "channel":
             rect = QRectF(scene_pos.x(), scene_pos.y(), 2, 2)
-            self.temp_item = ChannelItem(rect)
+            kind = "outdoor"
+            mw = self.mw()
+            if mw is not None and hasattr(mw, "kk_kind_combo"):
+                kind = mw.kk_kind_combo.currentData() or "outdoor"
+            self.temp_item = ChannelItem(rect, kind=kind)
             sc.addItem(self.temp_item)
         elif self.current_tool == "power":
             self.temp_item = PowerPoint(scene_pos, radius=10)
@@ -1374,6 +1385,14 @@ class MainWindow(QMainWindow):
         )
         self.event_date_edit.setMaximumWidth(120)
         hrow.addWidget(self.event_date_edit)
+        hrow.addWidget(QLabel("Дней:"))
+        self.days_spin = QDoubleSpinBox()
+        self.days_spin.setRange(1, 30)
+        self.days_spin.setDecimals(0)
+        self.days_spin.setValue(1)
+        self.days_spin.setMaximumWidth(60)
+        self.days_spin.setToolTip("1 день → коэф. 1; 2 дня → 1.5; 3 → 2 …")
+        hrow.addWidget(self.days_spin)
         hrow.addWidget(QLabel("Масштаб эл.:"))
         btn_scale_minus = QPushButton("−")
         btn_scale_minus.setFixedWidth(32)
@@ -1436,17 +1455,24 @@ class MainWindow(QMainWindow):
         if not self._dirty and self.undo_stack.count() == 0:
             event.accept()
             return
-        reply = QMessageBox.question(
-            self, "Выход",
-            "Сохранить проект перед выходом?",
-            QMessageBox.StandardButton.Yes |
-            QMessageBox.StandardButton.No |
-            QMessageBox.StandardButton.Cancel
+        box = QMessageBox(self)
+        box.setWindowTitle("Выход")
+        box.setText("Сохранить проект перед выходом?")
+        box.setStyleSheet(
+            "QMessageBox { background: #FFFFFF; }"
+            "QLabel { color: #000000; background: #FFFFFF; }"
+            "QPushButton { background: #FFFFFF; color: #000000; border: 1px solid #CCCCCC;"
+            " padding: 6px 14px; border-radius: 6px; min-width: 80px; }"
         )
-        if reply == QMessageBox.StandardButton.Cancel:
+        btn_yes = box.addButton("Сохранить", QMessageBox.ButtonRole.YesRole)
+        btn_no = box.addButton("Не сохранять", QMessageBox.ButtonRole.NoRole)
+        btn_cancel = box.addButton("Отмена", QMessageBox.ButtonRole.RejectRole)
+        box.exec()
+        clicked = box.clickedButton()
+        if clicked is btn_cancel:
             event.ignore()
             return
-        if reply == QMessageBox.StandardButton.Yes:
+        if clicked is btn_yes:
             self.save_project()
         event.accept()
 
@@ -1568,42 +1594,28 @@ class MainWindow(QMainWindow):
         tb.setMovable(False)
         self.addToolBar(tb)
 
-        # ── Открыть: план или проект ──
-        open_btn = QPushButton("📂 Открыть")
-        open_btn.setToolTip("Загрузить план или открыть проект")
-        open_menu = QMenu(open_btn)
-        open_menu.addAction("📄 План (картинка / PDF)", self.open_image)
-        open_menu.addAction("📁 Проект (.cableproj)", self.load_project)
-        open_btn.setMenu(open_menu)
-        tb.addWidget(open_btn)
-
-        act_save = QAction("💾 Сохранить", self)
-        act_save.setToolTip("Сохранить проект")
-        act_save.triggered.connect(self.save_project)
-        tb.addAction(act_save)
-
-        # ── Фон: загрузить / повернуть / масштаб / удалить / вернуть ──
-        bg_btn = QPushButton("🖼 Фон")
-        bg_btn.setToolTip("Работа с фоном плана")
-        bg_menu = QMenu(bg_btn)
-        bg_menu.addAction("📂 Загрузить", self.open_image)
-        bg_menu.addAction("↻ Повернуть 90°", self.rotate_background)
-        bg_menu.addAction("📏 Масштаб", self.start_scale_calibration)
+        # ── Файл: открыть / сохранить как / фон ──
+        file_btn = QPushButton("📁 Файл")
+        file_btn.setToolTip("Открыть, сохранить, фон, экспорт")
+        file_menu = QMenu(file_btn)
+        file_menu.addAction("📂 Открыть план (картинка / PDF)", self.open_image)
+        file_menu.addAction("📂 Открыть проект (.cableproj)", self.load_project)
+        file_menu.addSeparator()
+        save_as = file_menu.addMenu("💾 Сохранить как")
+        save_as.addAction("Как проект (.cableproj)", self.save_project)
+        save_as.addAction("Как картинку (PNG)", self.export_png)
+        save_as.addAction("Как PDF", self.export_pdf)
+        file_menu.addAction("💾 Сохранить проект", self.save_project)
+        file_menu.addSeparator()
+        bg_menu = file_menu.addMenu("🖼 Фон")
+        bg_menu.addAction("Загрузить", self.open_image)
+        bg_menu.addAction("Повернуть 90°", self.rotate_background)
+        bg_menu.addAction("Масштаб (калибровка)", self.start_scale_calibration)
         bg_menu.addSeparator()
-        bg_menu.addAction("🗑 Удалить", self.remove_background)
-        bg_menu.addAction("↩ Вернуть", self.restore_background)
-        bg_btn.setMenu(bg_menu)
-        tb.addWidget(bg_btn)
-
-        act_png = QAction("🖼 PNG", self)
-        act_png.setToolTip("Экспорт PNG")
-        act_png.triggered.connect(self.export_png)
-        tb.addAction(act_png)
-
-        act_pdf = QAction("📕 PDF", self)
-        act_pdf.setToolTip("Экспорт PDF (Acrobat)")
-        act_pdf.triggered.connect(self.export_pdf)
-        tb.addAction(act_pdf)
+        bg_menu.addAction("Удалить", self.remove_background)
+        bg_menu.addAction("Вернуть", self.restore_background)
+        file_btn.setMenu(file_menu)
+        tb.addWidget(file_btn)
 
         tb.addSeparator()
         self.tool_group = QActionGroup(self)
@@ -1613,7 +1625,7 @@ class MainWindow(QMainWindow):
             ("cable", "─ Кабель", "Рисовать кабель"),
             ("panel", "■ ЩР", "Щит (с номером по цвету)"),
             ("pants", "▲ Штаны", "Штаны — треугольник (разветвление)"),
-            ("channel", "▬ Канал", "Кабельный канал (тянется по X и Y)"),
+            ("channel", "▬ КК", "Кабельный канал"),
             ("power", "⚡ Питание", "Точка питания (только на схеме)"),
             ("text", "T Текст", "Добавить текст (Times New Roman)"),
         ]
@@ -1629,29 +1641,34 @@ class MainWindow(QMainWindow):
         self.tool_actions["select"].setChecked(True)
         self.act_select = self.tool_actions["select"]
 
+        # тип КК: уличный (по умолчанию) / офисный
+        tb.addWidget(QLabel(" КК:"))
+        self.kk_kind_combo = QComboBox()
+        self.kk_kind_combo.addItem("Уличный", "outdoor")
+        self.kk_kind_combo.addItem("Офисный", "office")
+        self.kk_kind_combo.setCurrentIndex(0)
+        self.kk_kind_combo.setToolTip("Уличный — жёлто-чёрный; офисный — жёлто-серый")
+        tb.addWidget(self.kk_kind_combo)
+
         tb.addSeparator()
         act_scale = QAction("📏 Масштаб", self)
+        act_scale.setToolTip("Калибровка: две точки + длина в метрах")
         act_scale.triggered.connect(self.start_scale_calibration)
         tb.addAction(act_scale)
 
-        self.act_grid = QAction("▦ Сетка", self)
-        self.act_grid.setCheckable(True)
-        self.act_grid.setChecked(True)
-        self.act_grid.triggered.connect(self.toggle_grid)
-        tb.addAction(self.act_grid)
-
-        tb.addWidget(QLabel(" Шаг(м): "))
-        self.grid_spin = QDoubleSpinBox()
-        self.grid_spin.setRange(0.5, 50)
-        self.grid_spin.setValue(5.0)
-        self.grid_spin.setSingleStep(0.5)
-        self.grid_spin.valueChanged.connect(self.on_grid_step_changed)
-        tb.addWidget(self.grid_spin)
-
-        tb.addSeparator()
         act_legend = QAction("📋 Легенда", self)
         act_legend.triggered.connect(self.add_legend)
         tb.addAction(act_legend)
+
+        act_list = QAction("📋 Список", self)
+        act_list.setToolTip("Список оборудования (Excel)")
+        act_list.triggered.connect(self.build_equipment_list)
+        tb.addAction(act_list)
+
+        act_smeta = QAction("🧾 Смета", self)
+        act_smeta.setToolTip("Смета Excel по шаблону")
+        act_smeta.triggered.connect(self.build_estimate)
+        tb.addAction(act_smeta)
 
         act_clear = QAction("🗑 Очистить", self)
         act_clear.triggered.connect(self.clear_all)
@@ -1839,65 +1856,12 @@ class MainWindow(QMainWindow):
                 self.scene.next_panel_numbers[ptype] = 1
 
     def _create_docks(self):
-        dock = QDockWidget("Подсчёт", self)
-        widget = QWidget()
-        # светло-серый, ближе к белому
-        widget.setStyleSheet("background-color: #F7F7F8;")
-        layout = QVBoxLayout(widget)
-        layout.setContentsMargins(10, 10, 10, 10)
-        layout.setSpacing(8)
-
+        # Подсчёт убран — больше места для схемы.
+        # Скрытые виджеты нужны для внутренней логики списка/сметы.
         self.cable_list = QListWidget()
-        self.cable_list.setMinimumWidth(280)
-        layout.addWidget(self.cable_list)
-
-        # общий подсчёт: белый фон, чёрные полужирные буквы
-        self.summary_label = QLabel("Итого: нет данных")
-        self.summary_label.setStyleSheet(
-            "font-weight: bold; font-size: 12px; color: #000000;"
-            "padding: 10px; background: #FFFFFF; border: 1px solid #E5E5EA;"
-            "border-radius: 12px;"
-        )
-        self.summary_label.setWordWrap(True)
-        layout.addWidget(self.summary_label)
-
-        btn_row = QHBoxLayout()
-        btn_refresh = QPushButton("Обновить")
-        btn_refresh.clicked.connect(self.refresh_cable_list)
-        btn_row.addWidget(btn_refresh)
-        btn_delete = QPushButton("Удалить")
-        btn_delete.clicked.connect(self.delete_selected_from_list)
-        btn_row.addWidget(btn_delete)
-        layout.addLayout(btn_row)
-
-        btn_list = QPushButton("Составить список")
-        btn_list.setStyleSheet(
-            "QPushButton { background: #007AFF; color: white; font-weight: 600;"
-            " border-radius: 10px; padding: 10px; }"
-            "QPushButton:hover { background: #0066d6; }"
-        )
-        btn_list.clicked.connect(self.build_equipment_list)
-        layout.addWidget(btn_list)
-
-        btn_smeta = QPushButton("Смета")
-        btn_smeta.setStyleSheet(
-            "QPushButton { background: #FF7F50; color: white; font-weight: 700;"
-            " border-radius: 10px; padding: 10px; }"
-            "QPushButton:hover { background: #e86d40; }"
-        )
-        btn_smeta.clicked.connect(self.build_estimate)
-        layout.addWidget(btn_smeta)
-
-        hint = QLabel(
-            "Shift+кабель, Пробел — ЩР\n"
-            "Ctrl+клик — выбор и перенос\n"
-            "1–6 цвет | Delete | Ctrl+Z"
-        )
-        hint.setStyleSheet("color: #8E8E93; font-size: 11px; border: none; background: transparent;")
-        layout.addWidget(hint)
-
-        dock.setWidget(widget)
-        self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, dock)
+        self.cable_list.hide()
+        self.summary_label = QLabel("")
+        self.summary_label.hide()
 
     def _create_statusbar(self):
         self.coord_label = QLabel("X: 0  Y: 0")
@@ -1940,7 +1904,7 @@ class MainWindow(QMainWindow):
             self.view.setDragMode(QGraphicsView.DragMode.NoDrag)
         names = {
             "select": "Выбор", "cable": "Кабель", "panel": "ЩР",
-            "pants": "Штаны", "channel": "Канал", "power": "Точка питания",
+            "pants": "Штаны", "channel": "КК", "power": "Точка питания",
             "text": "Текст",
         }
         self.statusBar().showMessage(f"Инструмент: {names.get(tool, tool)}")
@@ -2515,51 +2479,15 @@ class MainWindow(QMainWindow):
             self.undo_stack.push(cmd)
         self.refresh_cable_list()
 
-    def build_equipment_list(self):
-        """Список оборудования в Excel."""
-        self.refresh_cable_list()
-        text = self.summary_label.text()
-        default = str(Path.home() / f"{self.project_basename()} список.xlsx")
-        path, _ = QFileDialog.getSaveFileName(
-            self, "Список оборудования", default,
-            "Excel (*.xlsx);;Текст (*.txt);;Все (*)"
-        )
-        if not path:
-            QMessageBox.information(self, "Список оборудования", text)
-            return
-        try:
-            if path.lower().endswith(".xlsx") or not path.lower().endswith(".txt"):
-                if not path.lower().endswith(".xlsx"):
-                    path += ".xlsx"
-                from openpyxl import Workbook
-                from openpyxl.styles import Font, Alignment, PatternFill, Border, Side
-                wb = Workbook()
-                ws = wb.active
-                ws.title = "Список"
-                ws.append([f"Мероприятие: {self.event_name_edit.text()}"])
-                ws.append([f"Дата: {self.event_date_edit.text()}"])
-                ws.append([])
-                header_fill = PatternFill("solid", fgColor="1F4E79")
-                header_font = Font(bold=True, color="FFFFFF")
-                for line in text.split("\n"):
-                    ws.append([line])
-                for cell in ws[1]:
-                    cell.font = Font(bold=True, size=12)
-                wb.save(path)
-            else:
-                with open(path, "w", encoding="utf-8") as f:
-                    f.write(f"{self.event_name_edit.text()}\n{self.event_date_edit.text()}\n\n{text}")
-            QMessageBox.information(self, "Список", f"Сохранено:\n{path}")
-        except ImportError:
-            path = path.rsplit(".", 1)[0] + ".txt"
-            with open(path, "w", encoding="utf-8") as f:
-                f.write(text)
-            QMessageBox.information(self, "Список", f"openpyxl нет — сохранено как txt:\n{path}")
-        except Exception as e:
-            QMessageBox.critical(self, "Ошибка", str(e))
+    def _pale_hex(self, color: QColor) -> str:
+        """Бледный фон для строки Excel по цвету кабеля."""
+        r = min(255, int(color.red() * 0.35 + 220))
+        g = min(255, int(color.green() * 0.35 + 220))
+        b = min(255, int(color.blue() * 0.35 + 220))
+        return f"{r:02X}{g:02X}{b:02X}"
 
-    def build_estimate(self):
-        """Смета по шаблону: кабели, щиты, шуко, КК + огнетушитель при ЩР 125/63."""
+    def build_equipment_list(self):
+        """Список оборудования в Excel — по типам, бледные цвета, чёрный текст."""
         self.refresh_cable_list()
         runs = getattr(self, "_last_runs", [])
         panel_counts = getattr(self, "_last_panel_counts", {})
@@ -2567,226 +2495,349 @@ class MainWindow(QMainWindow):
         channel_len = getattr(self, "_last_channel_len", 0)
         schuko_len = getattr(self, "_last_schuko_len", 0)
 
-        # прайс из шаблона сметы
-        PRICE = {
-            "cable_125A": 45,    # КГтп 1*95 / аналог 125
-            "cable_63A": 70,     # 5х25
-            "cable_32A": 45,     # 5х10
-            "cable_16A": 25,     # 5х6
-            "cable_1ph32A": 17,  # 5х2,5
-            "cable_schuko": 10,  # КГ 3х2,5 SCHUKO
-            "panel_125A": 6500,
-            "panel_63A": 3500,
-            "panel_32A": 1000,
-            "panel_16A": 1000,
-            "panel_1ph32A": 1000,
-            "schuko_adapter": 350,
-            "channel": 250,
-            "fire": 300,  # огнетушитель
+        default = str(Path.home() / f"{self.project_basename()} список.xlsx")
+        path, _ = QFileDialog.getSaveFileName(
+            self, "Сохранить список оборудования", default,
+            "Excel (*.xlsx);;Все (*)"
+        )
+        if not path:
+            return
+        if not path.lower().endswith(".xlsx"):
+            path += ".xlsx"
+        try:
+            from openpyxl import Workbook
+            from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
+            wb = Workbook()
+            ws = wb.active
+            ws.title = "Список"
+            black = Font(name="Arial", size=11, color="000000")
+            bold = Font(name="Arial", size=11, color="000000", bold=True)
+            thin = Border(
+                left=Side(style="thin", color="CCCCCC"),
+                right=Side(style="thin", color="CCCCCC"),
+                top=Side(style="thin", color="CCCCCC"),
+                bottom=Side(style="thin", color="CCCCCC"),
+            )
+            ws.append(["СПИСОК ОБОРУДОВАНИЯ"])
+            ws["A1"].font = Font(name="Arial", size=14, bold=True, color="000000")
+            ws.append([f"Мероприятие: {self.event_name_edit.text()}"])
+            ws.append([f"Дата: {self.event_date_edit.text()}"])
+            ws.append([f"Дней: {int(self.days_spin.value())}"])
+            ws.append([])
+            ws.append(["Оборудование", "Кол-во", "Ед."])
+            for c in ws[6]:
+                c.font = bold
+                c.fill = PatternFill("solid", fgColor="EEEEEE")
+
+            def add_row(name, qty, unit, fill_hex):
+                if not qty or qty <= 0:
+                    return
+                ws.append([name, qty, unit])
+                r = ws.max_row
+                fill = PatternFill("solid", fgColor=fill_hex)
+                for col in range(1, 4):
+                    cell = ws.cell(r, col)
+                    cell.font = black
+                    cell.fill = fill
+                    cell.border = thin
+
+            # Кабели отдельно по типам
+            meters_by = defaultdict(float)
+            for run in runs:
+                meters_by[run["type"]] += run["length"]
+            for key in TYPE_ORDER:
+                m = round_meters(meters_by.get(key, 0))
+                if m <= 0:
+                    continue
+                info = CABLE_TYPES[key]
+                add_row(info["full"], m, "м", self._pale_hex(info["color"]))
+
+            # Щиты
+            for key in TYPE_ORDER:
+                if key == "schuko":
+                    continue
+                cnt = panel_counts.get(key, 0)
+                if cnt:
+                    info = CABLE_TYPES[key]
+                    add_row(f"ЩР {info['name']}", cnt, "шт", self._pale_hex(info["color"]))
+
+            # Шуко розетки
+            sc = panel_counts.get("schuko", 0)
+            if sc:
+                add_row("Переходник SCHUKO", sc, "шт", "E8E8E8")
+
+            # Штаны
+            for key in TYPE_ORDER:
+                cnt = pants_counts.get(key, 0)
+                if cnt:
+                    info = CABLE_TYPES.get(key, {})
+                    add_row(f"Штаны {info.get('name', key)}", cnt, "шт",
+                            self._pale_hex(info.get("color", QColor(200, 200, 200))))
+
+            # КК — белый фон
+            ch = round_meters(channel_len)
+            if ch:
+                add_row("КК (кабельный канал)", ch, "м", "FFFFFF")
+
+            ws.column_dimensions["A"].width = 40
+            ws.column_dimensions["B"].width = 12
+            ws.column_dimensions["C"].width = 8
+            wb.save(path)
+            self._msg_info("Список", f"Список оборудования сохранён:\n{path}")
+        except Exception as e:
+            self._msg_error("Ошибка", str(e))
+
+    def period_coeff(self) -> float:
+        """1 день → 1; 2 → 1.5; 3 → 2; …"""
+        days = max(1, int(self.days_spin.value()))
+        return 0.5 * (days + 1)
+
+    def _msg_info(self, title, text):
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Information)
+        box.setWindowTitle(title)
+        box.setText(text)
+        box.setStyleSheet(
+            "QMessageBox { background: #FFFFFF; }"
+            "QLabel { color: #000000; background: #FFFFFF; }"
+            "QPushButton { background: #FFFFFF; color: #000000; border: 1px solid #CCCCCC;"
+            " padding: 6px 14px; border-radius: 6px; }"
+        )
+        box.addButton("ОК", QMessageBox.ButtonRole.AcceptRole)
+        box.exec()
+
+    def _msg_error(self, title, text):
+        box = QMessageBox(self)
+        box.setIcon(QMessageBox.Icon.Critical)
+        box.setWindowTitle(title)
+        box.setText(text)
+        box.setStyleSheet(
+            "QMessageBox { background: #FFFFFF; }"
+            "QLabel { color: #000000; background: #FFFFFF; }"
+            "QPushButton { background: #FFFFFF; color: #000000; border: 1px solid #CCCCCC;"
+            " padding: 6px 14px; border-radius: 6px; }"
+        )
+        box.addButton("ОК", QMessageBox.ButtonRole.AcceptRole)
+        box.exec()
+
+    def build_estimate(self):
+        """Смета как в шаблоне: оборудование + услуги + логистика, коэф. по дням."""
+        self.refresh_cable_list()
+        runs = getattr(self, "_last_runs", [])
+        panel_counts = getattr(self, "_last_panel_counts", {})
+        pants_counts = getattr(self, "_last_pants_counts", {})
+        channel_len = getattr(self, "_last_channel_len", 0)
+        days = max(1, int(self.days_spin.value()))
+        coeff = self.period_coeff()  # оборудование
+
+        # названия и цены как в референсе
+        CABLE_NAME = {
+            "125A": ("Кабель КГтп 1*95 с фишками Power Lock (м)", 45),
+            "63A": ("Кабель КГтп 5х25 с фишками (3Р+N+E)(м)", 70),
+            "32A": ("Кабель КГтп 5х10 с фишками (3Р+N+E)(м)", 45),
+            "16A": ("Кабель КГтп 5х6 с фишками (3Р+N+E)(м)", 25),
+            "1ph32A": ("Кабель КГтп 5х2,5 с фишками (3Р+N+E)(м)", 17),
+            "schuko": ("Кабель КГ 3х2,5, разъем SCHUKO (м)", 10),
         }
-        # соответствие типов кабеля прайсу
-        cable_price_key = {
-            "125A": "cable_125A",
-            "63A": "cable_63A",
-            "32A": "cable_32A",
-            "16A": "cable_16A",
-            "1ph32A": "cable_1ph32A",
-            "schuko": "cable_schuko",
-        }
-        panel_price_key = {
-            "125A": "panel_125A",
-            "63A": "panel_63A",
-            "32A": "panel_32A",
-            "16A": "panel_16A",
-            "1ph32A": "panel_1ph32A",
+        PANEL_NAME = {
+            "125A": ("ЩР мобильный 125А(шт)", 6500),
+            "63A": ("ЩР мобильный 63А(шт)", 3500),
+            "32A": ("ЩР мобильный 32А(шт)", 1000),
+            "16A": ("ЩР мобильный 32А(шт)", 1000),
+            "1ph32A": ("ЩР мобильный 32А(шт)", 1000),
         }
 
-        rows = []  # (name, qty, price, unit)
-        # кабели по метрам (сумма по типу)
-        meters_by_type = defaultdict(float)
+        equip = []  # name, qty, price
+        meters_by = defaultdict(float)
         for run in runs:
-            meters_by_type[run["type"]] += run["length"]
+            meters_by[run["type"]] += run["length"]
         for key in TYPE_ORDER:
-            m = round_meters(meters_by_type.get(key, 0))
+            m = round_meters(meters_by.get(key, 0))
             if m <= 0:
                 continue
-            pk = cable_price_key.get(key)
-            if not pk:
-                continue
-            price = PRICE[pk]
-            name = CABLE_TYPES[key]["full"] + " (м)"
-            rows.append((name, m, price, "м"))
-
-        # щиты
+            name, price = CABLE_NAME.get(key, (CABLE_TYPES[key]["full"], 20))
+            equip.append((name, m, price))
         for key in TYPE_ORDER:
             if key == "schuko":
                 continue
             cnt = panel_counts.get(key, 0)
             if cnt <= 0:
                 continue
-            pk = panel_price_key.get(key, "panel_32A")
-            price = PRICE[pk]
-            rows.append((f"ЩР мобильный {CABLE_TYPES[key]['name']} (шт)", cnt, price, "шт"))
-
-        # шуко розетки / переходники
-        schuko_cnt = panel_counts.get("schuko", 0)
-        if schuko_cnt:
-            rows.append(("Переходник 16А 380V — SCHUKO", schuko_cnt, PRICE["schuko_adapter"], "шт"))
-
-        # КК
+            name, price = PANEL_NAME.get(key, (f"ЩР {key}", 1000))
+            equip.append((name, cnt, price))
+        sc = panel_counts.get("schuko", 0)
+        if sc:
+            equip.append(("Переходник 16А 380V — SCHUKO", sc, 350))
         ch = round_meters(channel_len)
         if ch:
-            rows.append(("Кабель-канал (офисный) (м)", ch, PRICE["channel"], "м"))
-
-        # огнетушитель: по числу ЩР 125 и 63
+            # уличный по умолчанию 300, офисный 250 — считаем уличный если есть outdoor
+            outdoor = any(
+                isinstance(it, ChannelItem) and getattr(it, "kind", "outdoor") == "outdoor"
+                for it in self.scene.items()
+            )
+            if outdoor:
+                equip.append(("Кабель-канал (уличный) (шт)", max(1, ch // 1), 300))
+            else:
+                equip.append(("Кабель-канал (офисный) (м)", ch, 250))
         fire_n = panel_counts.get("125A", 0) + panel_counts.get("63A", 0)
         if fire_n:
-            rows.append(("Огнетушитель", fire_n, PRICE["fire"], "шт"))
+            equip.append(("Огнетушитель", fire_n, 300))
 
-        # штаны не в смете оборудования как отдельная позиция (опционально)
-        for key, cnt in pants_counts.items():
-            if cnt:
-                rows.append((f"Штаны {CABLE_TYPES.get(key, {}).get('name', key)} (шт)", cnt, 0, "шт"))
-
-        # сформировать текст / xlsx
-        lines = ["СПЕЦИФИКАЦИЯ ОБОРУДОВАНИЯ", ""]
-        lines.append("№\tОборудование\tКол-во\tСтоимость, руб.\tИтого, руб.")
-        total = 0
-        for i, (name, qty, price, unit) in enumerate(rows, 1):
-            itogo = qty * price
-            total += itogo
-            lines.append(f"{i}\t{name}\t{qty}\t{price}\t{itogo}")
-        lines.append("")
-        lines.append(f"Подитог за оборудование, руб.\t\t\t\t{total}")
-        usn = total * 1.133333  # грубо как в примере 57512→65354 (~13.3%)
-        lines.append(f"ИТОГО с УСН, руб.\t\t\t\t{usn:.2f}")
-
-        text = "\n".join(lines)
+        # услуги: дежурный каждый день; монтаж/демонтаж коэф 2
+        services = [
+            ("Техник", 6500, 1, 2),          # монтаж+демонтаж
+            ("Дежурный", 8000, 1, days),     # каждый день
+            ("Грузчик", 3000, 1, 2),
+        ]
+        logistics = [
+            ("Доставка", 5000, 1, 2),
+        ]
 
         default = str(Path.home() / f"{self.project_basename()} смета.xlsx")
         path, _ = QFileDialog.getSaveFileName(
-            self, "Смета", default,
-            "Excel (*.xlsx);;Текст (*.txt);;Все (*)"
+            self, "Сохранить смету", default, "Excel (*.xlsx);;Все (*)"
         )
         if not path:
-            QMessageBox.information(self, "Смета", text)
             return
+        if not path.lower().endswith(".xlsx"):
+            path += ".xlsx"
         try:
-            if not path.lower().endswith((".xlsx", ".txt")):
-                path += ".xlsx"
-            if path.lower().endswith(".xlsx"):
-                from openpyxl import Workbook
-                from openpyxl.styles import Font, Alignment, PatternFill, Border, Side, NamedStyle
-                wb = Workbook()
-                ws = wb.active
-                ws.title = "Смета"
-                # цвета как в типовой смете
-                blue_fill = PatternFill("solid", fgColor="1F4E79")
-                light_blue = PatternFill("solid", fgColor="D6EAF8")
-                coral_fill = PatternFill("solid", fgColor="FF7F50")
-                green_fill = PatternFill("solid", fgColor="C6EFCE")
-                yellow_fill = PatternFill("solid", fgColor="FFF2CC")
-                white_font = Font(bold=True, color="FFFFFF", name="Arial", size=11)
-                bold = Font(bold=True, name="Arial", size=11)
-                normal = Font(name="Arial", size=10)
-                thin = Border(
-                    left=Side(style="thin", color="B0B0B0"),
-                    right=Side(style="thin", color="B0B0B0"),
-                    top=Side(style="thin", color="B0B0B0"),
-                    bottom=Side(style="thin", color="B0B0B0"),
-                )
-                ws.merge_cells("A1:E1")
-                ws["A1"] = "СПЕЦИФИКАЦИЯ ОБОРУДОВАНИЯ"
-                ws["A1"].font = white_font
-                ws["A1"].fill = blue_fill
-                ws["A1"].alignment = Alignment(horizontal="center")
-                ws["A2"] = f"МЕРОПРИЯТИЕ: {self.event_name_edit.text()}"
-                ws["A3"] = f"ДАТА: {self.event_date_edit.text()}"
-                ws["A2"].font = bold
-                ws["A3"].font = bold
-                headers = ["№", "Оборудование", "Кол-во", "Стоимость, руб.", "Итого, руб."]
-                ws.append([])
-                hr = 5
-                for col, h in enumerate(headers, 1):
-                    cell = ws.cell(hr, col, h)
-                    cell.font = white_font
-                    cell.fill = blue_fill
-                    cell.alignment = Alignment(horizontal="center")
+            from openpyxl import Workbook
+            from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
+            wb = Workbook()
+            ws = wb.active
+            ws.title = "Смета"
+            blue = PatternFill("solid", fgColor="1F4E79")
+            light = PatternFill("solid", fgColor="D6EAF8")
+            yellow = PatternFill("solid", fgColor="FFF2CC")
+            coral = PatternFill("solid", fgColor="FF7F50")
+            white_f = Font(bold=True, color="FFFFFF", name="Arial", size=11)
+            bold = Font(bold=True, name="Arial", size=11, color="000000")
+            normal = Font(name="Arial", size=10, color="000000")
+            thin = Border(
+                left=Side(style="thin", color="B0B0B0"),
+                right=Side(style="thin", color="B0B0B0"),
+                top=Side(style="thin", color="B0B0B0"),
+                bottom=Side(style="thin", color="B0B0B0"),
+            )
+
+            ws.merge_cells("A1:G1")
+            ws["A1"] = "СПЕЦИФИКАЦИЯ ОБОРУДОВАНИЯ"
+            ws["A1"].font = white_f
+            ws["A1"].fill = blue
+            ws["A1"].alignment = Alignment(horizontal="center")
+            ws["A2"] = "МЕРОПРИЯТИЕ:"
+            ws["B2"] = self.event_name_edit.text()
+            ws["A3"] = "ДАТА ПРОВЕДЕНИЯ МЕРОПРИЯТИЯ:"
+            ws["B3"] = self.event_date_edit.text()
+            ws["A4"] = "КОЛИЧЕСТВО ДНЕЙ (СМЕН):"
+            ws["B4"] = days
+            ws["A5"] = "КОЭФФИЦИЕНТ ОБОРУДОВАНИЯ:"
+            ws["B5"] = coeff
+            for r in range(2, 6):
+                ws.cell(r, 1).font = bold
+                ws.cell(r, 2).font = normal
+
+            headers = ["№", "Оборудование", "Кол-во", "Стоимость, руб.",
+                       "Итого за 1 день, руб.", "Коэфф-т", "Итого за весь период, руб."]
+            hr = 7
+            for col, h in enumerate(headers, 1):
+                cell = ws.cell(hr, col, h)
+                cell.font = white_f
+                cell.fill = blue
+                cell.border = thin
+                cell.alignment = Alignment(horizontal="center", wrap_text=True)
+
+            total_eq = 0
+            for i, (name, qty, price) in enumerate(equip, 1):
+                day_sum = qty * price
+                period = day_sum * coeff
+                total_eq += period
+                vals = [i, name, qty, price, day_sum, coeff, period]
+                r = hr + i
+                for col, v in enumerate(vals, 1):
+                    cell = ws.cell(r, col, v)
+                    cell.font = normal
                     cell.border = thin
-                for i, (name, qty, price, unit) in enumerate(rows, 1):
-                    r = hr + i
-                    vals = [i, name, qty, price, qty * price]
-                    for col, v in enumerate(vals, 1):
-                        cell = ws.cell(r, col, v)
-                        cell.font = normal
-                        cell.border = thin
-                        if i % 2 == 0:
-                            cell.fill = light_blue
-                total_row = hr + len(rows) + 1
-                ws.cell(total_row, 1, "Подитог за оборудование, руб.").font = bold
-                ws.cell(total_row, 1).fill = yellow_fill
-                ws.cell(total_row, 5, total).font = bold
-                ws.cell(total_row, 5).fill = yellow_fill
-                usn_row = total_row + 1
-                ws.cell(usn_row, 1, "ИТОГО ЗА КОМПЛЕКС УСЛУГ, УСН руб.:").font = white_font
-                ws.cell(usn_row, 1).fill = coral_fill
-                ws.cell(usn_row, 5, round(usn, 2)).font = white_font
-                ws.cell(usn_row, 5).fill = coral_fill
-                ws.column_dimensions["A"].width = 6
-                ws.column_dimensions["B"].width = 48
-                ws.column_dimensions["C"].width = 10
-                ws.column_dimensions["D"].width = 16
-                ws.column_dimensions["E"].width = 16
-                wb.save(path)
-            else:
-                with open(path, "w", encoding="utf-8") as f:
-                    f.write(text)
-            QMessageBox.information(self, "Смета", f"Сохранено:\n{path}\n\nИтого: {total} руб.")
-        except ImportError:
-            path = path.rsplit(".", 1)[0] + ".txt"
-            with open(path, "w", encoding="utf-8") as f:
-                f.write(text)
-            QMessageBox.information(self, "Смета", f"Нужен openpyxl. Сохранено txt:\n{path}")
+                    if i % 2 == 0:
+                        cell.fill = light
+            tr = hr + len(equip) + 1
+            ws.cell(tr, 1, "Подитог за оборудование, руб.").font = bold
+            ws.cell(tr, 1).fill = yellow
+            ws.cell(tr, 7, total_eq).font = bold
+            ws.cell(tr, 7).fill = yellow
+
+            # Услуги
+            sr = tr + 2
+            ws.cell(sr, 1, "№").font = white_f
+            ws.cell(sr, 1).fill = blue
+            svc_h = ["№", "Услуги", "Стоимость, руб.", "Кол-во",
+                     "Итого за 1 день, руб.", "Кол-во смен", "Итого за весь период, руб."]
+            for col, h in enumerate(svc_h, 1):
+                cell = ws.cell(sr, col, h)
+                cell.font = white_f
+                cell.fill = blue
+                cell.border = thin
+            total_svc = 0
+            for i, (name, price, qty, shifts) in enumerate(services, 1):
+                day_sum = price * qty
+                period = day_sum * shifts
+                total_svc += period
+                r = sr + i
+                for col, v in enumerate([i, name, price, qty, day_sum, shifts, period], 1):
+                    cell = ws.cell(r, col, v)
+                    cell.font = normal
+                    cell.border = thin
+            tr2 = sr + len(services) + 1
+            ws.cell(tr2, 1, "Подитог за услуги, руб.").font = bold
+            ws.cell(tr2, 1).fill = yellow
+            ws.cell(tr2, 7, total_svc).font = bold
+            ws.cell(tr2, 7).fill = yellow
+
+            # Логистика
+            lr = tr2 + 2
+            for col, h in enumerate(
+                ["№", "Логистика", "Стоимость, руб.", "Кол-во",
+                 "Итого за 1 день, руб.", "Кол-во смен", "Итого за весь период, руб."], 1
+            ):
+                cell = ws.cell(lr, col, h)
+                cell.font = white_f
+                cell.fill = blue
+                cell.border = thin
+            total_log = 0
+            for i, (name, price, qty, shifts) in enumerate(logistics, 1):
+                day_sum = price * qty
+                period = day_sum * shifts
+                total_log += period
+                r = lr + i
+                for col, v in enumerate([i, name, price, qty, day_sum, shifts, period], 1):
+                    cell = ws.cell(r, col, v)
+                    cell.font = normal
+                    cell.border = thin
+            tr3 = lr + len(logistics) + 1
+            ws.cell(tr3, 1, "Подитог за логистику, руб.").font = bold
+            ws.cell(tr3, 1).fill = yellow
+            ws.cell(tr3, 7, total_log).font = bold
+            ws.cell(tr3, 7).fill = yellow
+
+            grand = total_eq + total_svc + total_log
+            usn = grand * (1 / 0.88)  # как в примере ~13.6% к наценке УСН
+            gr = tr3 + 2
+            ws.cell(gr, 1, "ИТОГО ЗА КОМПЛЕКС УСЛУГ, руб.:").font = bold
+            ws.cell(gr, 7, grand).font = bold
+            ws.cell(gr + 1, 1, "ИТОГО ЗА КОМПЛЕКС УСЛУГ, УСН руб.:").font = white_f
+            ws.cell(gr + 1, 1).fill = coral
+            ws.cell(gr + 1, 7, round(usn, 2)).font = white_f
+            ws.cell(gr + 1, 7).fill = coral
+
+            ws.column_dimensions["A"].width = 6
+            ws.column_dimensions["B"].width = 48
+            for col in "CDEFG":
+                ws.column_dimensions[col].width = 14
+            wb.save(path)
+            self._msg_info("Смета", f"Смета сохранена:\n{path}\n\nИтого: {grand:.0f} руб.")
         except Exception as e:
-            QMessageBox.critical(self, "Ошибка сметы", str(e))
-
-    def clear_all(self):
-        reply = QMessageBox.question(
-            self, "Очистить",
-            "Удалить все нарисованные элементы?",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
-        )
-        if reply == QMessageBox.StandardButton.Yes:
-            to_remove = []
-            for item in list(self.scene.items()):
-                if not isinstance(item, QGraphicsPixmapItem):
-                    to_remove.append(item)
-            if to_remove:
-                cmd = RemoveItemsCommand(self.scene, to_remove)
-                self.undo_stack.push(cmd)
-            self.scene.legend_item = None
-            self.scene.next_panel_numbers = {k: 1 for k in TYPE_ORDER if k != "schuko"}
-            self.refresh_cable_list()
-
-    def fit_view(self):
-        self.view.fitInView(self.scene.sceneRect(), Qt.AspectRatioMode.KeepAspectRatio)
-
-    def _pixmap_to_b64(self, pixmap: QPixmap) -> str:
-        ba = QByteArray()
-        buf = QBuffer(ba)
-        buf.open(QIODevice.OpenModeFlag.WriteOnly)
-        pixmap.save(buf, "PNG")
-        buf.close()
-        return base64.b64encode(bytes(ba.data())).decode("ascii")
-
-    def _b64_to_pixmap(self, b64: str) -> QPixmap:
-        try:
-            raw = base64.b64decode(b64)
-            pix = QPixmap()
-            pix.loadFromData(raw, "PNG")
-            return pix
-        except Exception:
-            return QPixmap()
+            self._msg_error("Ошибка сметы", str(e))
 
     def _collect_project_data(self):
         data = {
@@ -2960,7 +3011,8 @@ class MainWindow(QMainWindow):
 
         self.scene.set_scale(data.get("scale_px_per_m", 10.0))
         self.scene.grid_step_m = data.get("grid_step_m", 5.0)
-        self.grid_spin.setValue(self.scene.grid_step_m)
+        if hasattr(self, "grid_spin"):
+            self.grid_spin.setValue(self.scene.grid_step_m)
         saved_nums = data.get("next_panel_numbers")
         if isinstance(saved_nums, dict):
             self.scene.next_panel_numbers = {
