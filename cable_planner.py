@@ -56,7 +56,7 @@ except ImportError:
         HAS_PYMUPDF = False
 
 # Версия приложения (отображается в заголовке окна)
-APP_VERSION = "1.8.0"
+APP_VERSION = "1.8.1"
 
 # Порог «концы рядом» (px) для объединения сегментов кабеля
 # Концы линий ближе этого порога (px) — одна линия; 5–7 px уже разные
@@ -83,10 +83,10 @@ def round_meters(m: float) -> int:
 
 
 CABLE_TYPES = {
-    "125A":   {"name": "125А",   "full": "Кабель 125А",   "color": QColor("#FFE5A0"), "pen_width": 4,   "key": "1"},
-    "63A":    {"name": "63А",    "full": "Кабель 63А",    "color": QColor("#B10202"), "pen_width": 3.5, "key": "2"},
-    "32A":    {"name": "32А",    "full": "Кабель 32А",    "color": QColor("#11734B"), "pen_width": 3,   "key": "3"},
-    "16A":    {"name": "16А-3ф", "full": "Кабель 16А-3ф", "color": QColor("#0A53A8"), "pen_width": 2.5, "key": "4"},
+    "125A":   {"name": "125А",   "full": "Кабель 125А",   "color": QColor(255, 220, 0), "list_color": "#FFE5A0", "pen_width": 4,   "key": "1"},
+    "63A":    {"name": "63А",    "full": "Кабель 63А",    "color": QColor(255, 140, 0), "list_color": "#B10202", "pen_width": 3.5, "key": "2"},
+    "32A":    {"name": "32А",    "full": "Кабель 32А",    "color": QColor(0, 180, 0), "list_color": "#11734B", "pen_width": 3,   "key": "3"},
+    "16A":    {"name": "16А-3ф", "full": "Кабель 16А-3ф", "color": QColor(0, 100, 255), "list_color": "#0A53A8", "pen_width": 2.5, "key": "4"},
     "schuko": {"name": "Шуко",   "full": "Шуко",          "color": QColor(40, 40, 40), "pen_width": 2,  "key": "5"},
     "1ph32A": {"name": "1Ф32А",  "full": "Кабель 1Ф32А",  "color": QColor(148, 0, 211), "pen_width": 2.5, "key": "6"},
     "400A":   {"name": "400А",   "full": "Кабель 400А",   "color": QColor("#30D5C8"), "pen_width": 5,   "key": "7"},
@@ -2523,8 +2523,12 @@ class MainWindow(QMainWindow):
         self.refresh_cable_list()
 
     def _fill_hex(self, color: QColor) -> str:
-        """Заливка строки Excel — тот же цвет, что на схеме."""
         return color.name()[1:].upper()
+
+    def _list_hex(self, key: str) -> str:
+        """Заливка строки списка Excel: цвета из таблицы склада, иначе как на схеме."""
+        info = CABLE_TYPES.get(key, CABLE_TYPES["32A"])
+        return self._fill_hex(QColor(info.get("list_color") or info["color"]))
 
     def build_equipment_list(self):
         """Список оборудования в Excel — по типам, бледные цвета, чёрный текст."""
@@ -2594,7 +2598,7 @@ class MainWindow(QMainWindow):
                 if m <= 0:
                     continue
                 info = CABLE_TYPES[key]
-                add_row(info["full"], m, "м", self._fill_hex(info["color"]))
+                add_row(info["full"], m, "м", self._list_hex(key))
 
             # Щиты
             for key in TYPE_ORDER:
@@ -2603,7 +2607,7 @@ class MainWindow(QMainWindow):
                 cnt = panel_counts.get(key, 0)
                 if cnt:
                     info = CABLE_TYPES[key]
-                    add_row(PANEL_TITLES.get(key, f"ЩР {info['name']}"), cnt, "шт", self._fill_hex(info["color"]))
+                    add_row(PANEL_TITLES.get(key, f"ЩР {info['name']}"), cnt, "шт", self._list_hex(key))
 
             # Шуко розетки
             sc = panel_counts.get("schuko", 0)
@@ -2616,7 +2620,7 @@ class MainWindow(QMainWindow):
                 if cnt:
                     info = CABLE_TYPES.get(key, {})
                     add_row(f"Штаны {info.get('name', key)}", cnt, "шт",
-                            self._fill_hex(info.get("color", QColor(200, 200, 200))))
+                            self._list_hex(key))
 
             # КК — белый фон
             ch = round_meters(channel_len)
@@ -3117,8 +3121,6 @@ class MainWindow(QMainWindow):
 
 def apply_light_theme(app: QApplication):
     """Все окна и уведомления белые с чёрными буквами, даже при тёмной теме Windows."""
-    # свои окна Qt вместо системных: системные берут тёмную тему Windows
-    app.setAttribute(Qt.ApplicationAttribute.AA_DontUseNativeDialogs)
     app.setStyle("Fusion")
     # русские подписи в стандартных окнах (Да/Нет, Открыть, Отмена)
     translator = QTranslator(app)
