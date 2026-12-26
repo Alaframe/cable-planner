@@ -56,7 +56,7 @@ except ImportError:
         HAS_PYMUPDF = False
 
 # Версия приложения (отображается в заголовке окна)
-APP_VERSION = "1.4.0"
+APP_VERSION = "1.4.1"
 
 # Порог «концы рядом» (px) для объединения сегментов кабеля
 # Концы линий ближе этого порога (px) — одна линия; 5–7 px уже разные
@@ -209,8 +209,17 @@ class CableLine(QGraphicsLineItem):
     def length_meters(self):
         line = self.line()
         px_len = math.hypot(line.dx(), line.dy())
-        if self.scale_px_per_m > 0:
-            return px_len / self.scale_px_per_m
+        scale = self.scale_px_per_m
+        # актуальный масштаб со сцены, если элемент уже добавлен
+        try:
+            sc = self.scene()
+            if sc is not None and getattr(sc, "scale_px_per_m", 0) > 0:
+                scale = sc.scale_px_per_m
+                self.scale_px_per_m = scale
+        except RuntimeError:
+            pass
+        if scale and scale > 0:
+            return px_len / scale
         return 0.0
 
     def endpoints(self):
@@ -876,6 +885,7 @@ class PlannerView(QGraphicsView):
 
     def __init__(self, scene, parent=None):
         super().__init__(scene, parent)
+        self.main_window = None  # MainWindow (не parent — после шапки parent = контейнер)
         self.setRenderHint(QPainter.RenderHint.Antialiasing)
         self.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
         self.setDragMode(QGraphicsView.DragMode.RubberBandDrag)
@@ -894,9 +904,21 @@ class PlannerView(QGraphicsView):
         self._panning = False
         self._pan_last = None
 
+    def mw(self):
+        """Главное окно приложения (не путать с parent() = контейнер)."""
+        if self.main_window is not None:
+            return self.main_window
+        w = self.parent()
+        while w is not None:
+            if hasattr(w, "refresh_cable_list"):
+                self.main_window = w
+                return w
+            w = w.parent()
+        return None
+
     def _show_tool_menu(self, pos):
         """ПКМ — меню всех верхних инструментов (без выбора цветов)"""
-        parent = self.parent()
+        parent = self.mw()
         menu = QMenu(self)
         menu.setStyleSheet("""
             QMenu {
@@ -952,7 +974,7 @@ class PlannerView(QGraphicsView):
         menu.exec(self.mapToGlobal(pos))
 
     def _menu_set_tool(self, key):
-        parent = self.parent()
+        parent = self.mw()
         if parent is not None and hasattr(parent, "set_tool"):
             parent.set_tool(key)
             if hasattr(parent, "tool_actions") and key in parent.tool_actions:
@@ -961,7 +983,7 @@ class PlannerView(QGraphicsView):
             self.current_tool = key
 
     def statusBar_msg(self, text):
-        parent = self.parent()
+        parent = self.mw()
         if parent is not None and hasattr(parent, "statusBar"):
             parent.statusBar().showMessage(text, 3000)
 
@@ -996,10 +1018,10 @@ class PlannerView(QGraphicsView):
                                      TextAnnotation, LegendItem, ChannelItem, EndCap)):
                     break
                 item = item.parentItem()
-            if hasattr(self.parent(), "set_tool"):
-                self.parent().set_tool("select")
-            if hasattr(self.parent(), "tool_actions") and "select" in self.parent().tool_actions:
-                self.parent().tool_actions["select"].setChecked(True)
+            if hasattr(self.mw(), "set_tool"):
+                self.mw().set_tool("select")
+            if hasattr(self.mw(), "tool_actions") and "select" in self.mw().tool_actions:
+                self.mw().tool_actions["select"].setChecked(True)
             self.setDragMode(QGraphicsView.DragMode.RubberBandDrag)
             self.scene().clearSelection()
             if item and isinstance(item, (CableLine, PanelRect, PantsItem, PowerPoint,
@@ -1025,7 +1047,7 @@ class PlannerView(QGraphicsView):
             sc.addItem(self.temp_item)
             self.setFocus()
         elif self.current_tool == "panel":
-            el_scale = getattr(self.parent(), "element_scale", 1.0)
+            el_scale = getattr(self.mw(), "element_scale", 1.0)
             base = PANEL_SIZE // 2 if self.current_cable_type == "schuko" else PANEL_SIZE
             size = base * el_scale
             rect = QRectF(scene_pos.x() - size / 2, scene_pos.y() - size / 2, size, size)
@@ -1034,8 +1056,8 @@ class PlannerView(QGraphicsView):
                 is_pass = False
             else:
                 is_pass = bool(
-                    getattr(self.parent(), "pass_through_cb", None)
-                    and self.parent().pass_through_cb.isChecked()
+                    getattr(self.mw(), "pass_through_cb", None)
+                    and self.mw().pass_through_cb.isChecked()
                 )
                 num = "" if is_pass else sc.get_next_panel_number(self.current_cable_type)
             self.temp_item = PanelRect(rect, self.current_cable_type, False, num, is_pass)
@@ -1043,18 +1065,18 @@ class PlannerView(QGraphicsView):
             self.drawing = False
             self.item_added.emit(self.temp_item)
             self.temp_item = None
-            if hasattr(self.parent(), "renumber_all_panels"):
-                self.parent().renumber_all_panels()
-            if hasattr(self.parent(), "refresh_cable_list"):
-                self.parent().refresh_cable_list()
+            if hasattr(self.mw(), "renumber_all_panels"):
+                self.mw().renumber_all_panels()
+            if hasattr(self.mw(), "refresh_cable_list"):
+                self.mw().refresh_cable_list()
         elif self.current_tool == "pants":
             self.temp_item = PantsItem(scene_pos, self.current_cable_type, size=int(PANEL_SIZE * 1.05))
             sc.addItem(self.temp_item)
             self.drawing = False
             self.item_added.emit(self.temp_item)
             self.temp_item = None
-            if hasattr(self.parent(), "refresh_cable_list"):
-                self.parent().refresh_cable_list()
+            if hasattr(self.mw(), "refresh_cable_list"):
+                self.mw().refresh_cable_list()
         elif self.current_tool == "channel":
             rect = QRectF(scene_pos.x(), scene_pos.y(), 2, 2)
             self.temp_item = ChannelItem(rect)
@@ -1065,12 +1087,12 @@ class PlannerView(QGraphicsView):
             self.drawing = False
             self.item_added.emit(self.temp_item)
             self.temp_item = None
-            if hasattr(self.parent(), "refresh_cable_list"):
-                self.parent().refresh_cable_list()
+            if hasattr(self.mw(), "refresh_cable_list"):
+                self.mw().refresh_cable_list()
         elif self.current_tool == "text":
             self.drawing = False
-            if hasattr(self.parent(), "place_text"):
-                self.parent().place_text(scene_pos)
+            if hasattr(self.mw(), "place_text"):
+                self.mw().place_text(scene_pos)
 
     def mouseMoveEvent(self, event):
         if self._panning and self._pan_last is not None:
@@ -1120,8 +1142,8 @@ class PlannerView(QGraphicsView):
                     self.item_added.emit(self.temp_item)
             self.temp_item = None
         self.start_point = None
-        if hasattr(self.parent(), "refresh_cable_list"):
-            self.parent().refresh_cable_list()
+        if hasattr(self.mw(), "refresh_cable_list"):
+            self.mw().refresh_cable_list()
 
     def mouseDoubleClickEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton and self.current_tool == "select":
@@ -1133,11 +1155,11 @@ class PlannerView(QGraphicsView):
             elif isinstance(item, QGraphicsTextItem) and isinstance(item.parentItem(), PanelRect):
                 target = item.parentItem()
             elif isinstance(item, TextAnnotation):
-                if hasattr(self.parent(), "edit_text"):
-                    self.parent().edit_text(item)
+                if hasattr(self.mw(), "edit_text"):
+                    self.mw().edit_text(item)
                 return
             if target:
-                self.parent().edit_panel_number(target)
+                self.mw().edit_panel_number(target)
                 return
         super().mouseDoubleClickEvent(event)
 
@@ -1161,57 +1183,57 @@ class PlannerView(QGraphicsView):
             self.temp_item = None
             self.drawing = False
             self.start_point = None
-            if hasattr(self.parent(), "refresh_cable_list"):
-                self.parent().refresh_cable_list()
+            if hasattr(self.mw(), "refresh_cable_list"):
+                self.mw().refresh_cable_list()
             self.statusBar_msg("ЩР / Шуко поставлен (Пробел)")
             return
         # Выбор цвета клавишами 1–6
         text = event.text()
         if text in KEY_TO_TYPE:
             tkey = KEY_TO_TYPE[text]
-            if hasattr(self.parent(), "_on_chip"):
-                self.parent()._on_chip(tkey)
+            if hasattr(self.mw(), "_on_chip"):
+                self.mw()._on_chip(tkey)
             else:
                 self.current_cable_type = tkey
             return
         # Копировать / вырезать / вставить
         if event.matches(QKeySequence.StandardKey.Copy):
-            if hasattr(self.parent(), "copy_selected"):
-                self.parent().copy_selected()
+            if hasattr(self.mw(), "copy_selected"):
+                self.mw().copy_selected()
             return
         if event.matches(QKeySequence.StandardKey.Cut):
-            if hasattr(self.parent(), "cut_selected"):
-                self.parent().cut_selected()
+            if hasattr(self.mw(), "cut_selected"):
+                self.mw().cut_selected()
             return
         if event.matches(QKeySequence.StandardKey.Paste):
-            if hasattr(self.parent(), "paste_clipboard"):
-                self.parent().paste_clipboard()
+            if hasattr(self.mw(), "paste_clipboard"):
+                self.mw().paste_clipboard()
             return
         if event.key() == Qt.Key.Key_Delete:
             selected = [it for it in self.scene().selectedItems()
                         if not isinstance(it, QGraphicsPixmapItem)]
-            if selected and hasattr(self.parent(), "undo_stack"):
+            if selected and hasattr(self.mw(), "undo_stack"):
                 cmd = RemoveItemsCommand(self.scene(), selected)
-                self.parent().undo_stack.push(cmd)
-                if hasattr(self.parent(), "renumber_all_panels"):
-                    self.parent().renumber_all_panels()
-                if hasattr(self.parent(), "refresh_cable_list"):
-                    self.parent().refresh_cable_list()
+                self.mw().undo_stack.push(cmd)
+                if hasattr(self.mw(), "renumber_all_panels"):
+                    self.mw().renumber_all_panels()
+                if hasattr(self.mw(), "refresh_cable_list"):
+                    self.mw().refresh_cable_list()
             elif selected:
                 for item in selected:
                     if isinstance(item, LegendItem):
                         self.scene().legend_item = None
                     self.scene().removeItem(item)
-                if hasattr(self.parent(), "renumber_all_panels"):
-                    self.parent().renumber_all_panels()
-                if hasattr(self.parent(), "refresh_cable_list"):
-                    self.parent().refresh_cable_list()
+                if hasattr(self.mw(), "renumber_all_panels"):
+                    self.mw().renumber_all_panels()
+                if hasattr(self.mw(), "refresh_cable_list"):
+                    self.mw().refresh_cable_list()
         elif event.key() == Qt.Key.Key_Escape:
             self.current_tool = "select"
             self.scale_mode = False
             self.setDragMode(QGraphicsView.DragMode.RubberBandDrag)
-            if hasattr(self.parent(), "act_select"):
-                self.parent().act_select.setChecked(True)
+            if hasattr(self.mw(), "act_select"):
+                self.mw().act_select.setChecked(True)
         elif event.key() in (Qt.Key.Key_Plus, Qt.Key.Key_Equal):
             self.scale(1.2, 1.2)
         elif event.key() == Qt.Key.Key_Minus:
@@ -1319,6 +1341,7 @@ class MainWindow(QMainWindow):
 
         self.scene = PlannerScene()
         self.view = PlannerView(self.scene)
+        self.view.main_window = self  # parent() = контейнер, не MainWindow
         self.element_scale = 1.0  # масштаб щитов/штанов/фишек (не линий)
 
         # центральная колонка: шапка мероприятия + холст
@@ -2124,8 +2147,11 @@ class MainWindow(QMainWindow):
                     "len": item.length_meters(), "item": item
                 })
 
-        panels = [it for it in self.scene.items()
-                  if isinstance(it, PanelRect) and not it.is_channel]
+        panels = [
+            it for it in self.scene.items()
+            if isinstance(it, PanelRect) and not it.is_channel
+            and not getattr(it, "_auto_schuko_end", False)
+        ]
 
         by_type = defaultdict(list)
         for seg in segments:
@@ -2257,8 +2283,11 @@ class MainWindow(QMainWindow):
         Строки списка в порядке трассы:
         Кабель 32А №1 30м → ■ ЩР …
         """
-        panels = [it for it in self.scene.items()
-                  if isinstance(it, PanelRect) and not it.is_channel]
+        panels = [
+            it for it in self.scene.items()
+            if isinstance(it, PanelRect) and not it.is_channel
+            and not getattr(it, "_auto_schuko_end", False)
+        ]
         runs = self._build_cable_runs()
         used_runs = [False] * len(runs)
         rows = []
