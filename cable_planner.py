@@ -37,11 +37,11 @@ from PySide6.QtWidgets import (
 from PySide6.QtGui import (
     QPixmap, QPen, QBrush, QColor, QPainter, QFont, QImage, QPageSize,
     QPageLayout, QAction, QActionGroup, QPainterPath, QPolygonF, QKeySequence,
-    QTransform, QUndoStack, QUndoCommand
+    QTransform, QUndoStack, QUndoCommand, QPalette
 )
 from PySide6.QtCore import (
     Qt, QPointF, QRectF, QLineF, Signal, QSize, QMarginsF,
-    QByteArray, QBuffer, QIODevice, QTimer, QEvent
+    QByteArray, QBuffer, QIODevice, QTimer, QEvent, QTranslator, QLibraryInfo
 )
 from PySide6.QtPrintSupport import QPrinter
 
@@ -56,7 +56,7 @@ except ImportError:
         HAS_PYMUPDF = False
 
 # Версия приложения (отображается в заголовке окна)
-APP_VERSION = "1.7.0"
+APP_VERSION = "1.7.1"
 
 # Порог «концы рядом» (px) для объединения сегментов кабеля
 # Концы линий ближе этого порога (px) — одна линия; 5–7 px уже разные
@@ -3077,9 +3077,46 @@ class MainWindow(QMainWindow):
         self._msg_info("PDF", f"Сохранено:\n{path}")
 
 
+def apply_light_theme(app: QApplication):
+    """Все окна и уведомления белые с чёрными буквами, даже при тёмной теме Windows."""
+    # свои окна Qt вместо системных: системные берут тёмную тему Windows
+    app.setAttribute(Qt.ApplicationAttribute.AA_DontUseNativeDialogs)
+    app.setStyle("Fusion")
+    # русские подписи в стандартных окнах (Да/Нет, Открыть, Отмена)
+    translator = QTranslator(app)
+    if translator.load("qtbase_ru", QLibraryInfo.path(QLibraryInfo.LibraryPath.TranslationsPath)):
+        app.installTranslator(translator)
+    hints = app.styleHints()
+    if hasattr(hints, "setColorScheme"):  # Qt 6.8+: светлый заголовок окон
+        hints.setColorScheme(Qt.ColorScheme.Light)
+
+    white, black = QColor("#FFFFFF"), QColor("#000000")
+    pal = QPalette()
+    for role in ("Window", "Base", "AlternateBase", "Button", "ToolTipBase", "Light"):
+        pal.setColor(getattr(QPalette.ColorRole, role), white)
+    for role in ("WindowText", "Text", "ButtonText", "ToolTipText"):
+        pal.setColor(getattr(QPalette.ColorRole, role), black)
+    pal.setColor(QPalette.ColorRole.Highlight, QColor("#007AFF"))
+    pal.setColor(QPalette.ColorRole.HighlightedText, white)
+    for role in ("WindowText", "Text", "ButtonText"):
+        pal.setColor(QPalette.ColorGroup.Disabled,
+                     getattr(QPalette.ColorRole, role), QColor("#999999"))
+    app.setPalette(pal)
+    app.setStyleSheet("""
+        QDialog, QMessageBox, QFileDialog, QInputDialog { background: #FFFFFF; color: #000000; }
+        QDialog QLabel { color: #000000; background: transparent; }
+        QDialog QPushButton { background: #FFFFFF; color: #000000;
+            border: 1px solid #CCCCCC; border-radius: 6px; padding: 6px 14px; }
+        QDialog QPushButton:hover { background: #E8F0FE; }
+        QToolTip { background: #FFFFFF; color: #000000; border: 1px solid #CCCCCC; }
+        QMenu { background: #FFFFFF; color: #000000; border: 1px solid #E5E5EA; }
+        QMenu::item:selected { background: #E8F0FE; color: #000000; }
+    """)
+
+
 def main():
     app = QApplication(sys.argv)
-    app.setStyle("Fusion")
+    apply_light_theme(app)
     win = MainWindow()
     win.show()
     sys.exit(app.exec())
