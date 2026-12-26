@@ -56,7 +56,7 @@ except ImportError:
         HAS_PYMUPDF = False
 
 # Версия приложения (отображается в заголовке окна)
-APP_VERSION = "1.6.1"
+APP_VERSION = "1.6.2"
 
 # Порог «концы рядом» (px) для объединения сегментов кабеля
 # Концы линий ближе этого порога (px) — одна линия; 5–7 px уже разные
@@ -2651,7 +2651,6 @@ class MainWindow(QMainWindow):
         qty[29] = panels.get("63A", 0)
         qty[31] = sum(panels.get(k, 0) for k in ("32A", "16A", "1ph32A"))
         qty[33] = panels.get("schuko", 0)
-        qty[35] = panels.get("125A", 0) + panels.get("63A", 0)  # огнетушители
         qty[36] = round_meters(channel.get("outdoor", 0))
         qty[37] = round_meters(channel.get("office", 0))
         return qty
@@ -2668,11 +2667,48 @@ class MainWindow(QMainWindow):
         ws["E22"] = self.event_date_edit.text()
         ws["E23"] = days
         ws["E24"] = self.customer_edit.text()
-        for row, qty in self._estimate_quantities().items():
+        quantities = self._estimate_quantities()
+        for row, qty in quantities.items():
             ws.cell(row, 4, qty)                      # D: кол-во
             ws.cell(row, 7, self.period_coeff())      # G: коэффициент
-        ws["G45"] = days                              # дежурный — каждый день
+        # убрать всё, чего нет на схеме, и дежурного (строка 45)
+        self._trim_estimate(ws, {r for r, q in quantities.items() if not q} | {45})
         wb.save(path)
+
+    def _trim_estimate(self, ws, drop: set):
+        """Удаляет строки шаблона и заново расставляет номера и формулы."""
+        def new(row):
+            return row - sum(1 for d in drop if d < row)
+
+        merged = [m.bounds for m in ws.merged_cells.ranges if m.min_row >= 26]
+        for m in [m for m in ws.merged_cells.ranges if m.min_row >= 26]:
+            ws.merged_cells.remove(m)
+        heights = {r: ws.row_dimensions[r].height for r in range(26, 56)}
+        for row in sorted(drop, reverse=True):
+            ws.delete_rows(row)
+        for r in range(26, 56):
+            ws.row_dimensions[r].height = None
+        for r, height in heights.items():
+            if r not in drop:
+                ws.row_dimensions[new(r)].height = height
+        for c1, r1, c2, r2 in merged:
+            if r1 not in drop:
+                ws.merge_cells(start_row=new(r1), end_row=new(r2),
+                               start_column=c1, end_column=c2)
+
+        # (строки раздела в шаблоне, строка подытога)
+        sections = ((range(26, 41), 41), (range(44, 47), 47), (range(50, 51), 51))
+        for rows, total in sections:
+            kept = [new(r) for r in rows if r not in drop]
+            for number, r in enumerate(kept, 1):
+                ws.cell(r, 1, number)
+                price, count = ("E", "D") if rows.start == 26 else ("D", "E")
+                ws.cell(r, 6, f"={price}{r}*{count}{r}")
+                ws.cell(r, 8, f"={price}{r}*{count}{r}*G{r}")
+            ws.cell(new(total), 8,
+                    f"=SUM(H{kept[0]}:H{kept[-1]})" if kept else 0)
+        ws.cell(new(53), 8, f"=H{new(41)}+H{new(47)}+H{new(51)}")
+        ws.cell(new(55), 8, f"=H{new(53)}/0.88")
 
     def build_estimate(self):
         """Смета по шаблону заказчика."""
