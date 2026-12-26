@@ -56,7 +56,7 @@ except ImportError:
         HAS_PYMUPDF = False
 
 # Версия приложения (отображается в заголовке окна)
-APP_VERSION = "1.3.0"
+APP_VERSION = "1.4.0"
 
 # Порог «концы рядом» (px) для объединения сегментов кабеля
 # Концы линий ближе этого порога (px) — одна линия; 5–7 px уже разные
@@ -195,6 +195,10 @@ class CableLine(QGraphicsLineItem):
         self.show_label = show_label
         self._create_label()
 
+    def set_cable_type(self, cable_type: str):
+        self.cable_type = cable_type
+        self.update_style()
+
     def update_style(self):
         info = CABLE_TYPES.get(self.cable_type, CABLE_TYPES["32A"])
         pen = QPen(info["color"], info["pen_width"])
@@ -251,13 +255,14 @@ class CableLine(QGraphicsLineItem):
 
 
 class PanelRect(QGraphicsRectItem):
-    """ЩР — квадрат (увеличенный в 2 раза)"""
+    """ЩР — квадрат. Проходной: заливка + буква «П»."""
     def __init__(self, rect, panel_type="32A", is_channel=False,
-                 number="", parent=None):
+                 number="", is_pass_through=False, parent=None):
         super().__init__(rect, parent)
         self.panel_type = panel_type
         self.is_channel = is_channel
         self.number = number or ""
+        self.is_pass_through = bool(is_pass_through)
         self.label_item = None
         self.setFlags(
             QGraphicsRectItem.GraphicsItemFlag.ItemIsSelectable |
@@ -278,7 +283,10 @@ class PanelRect(QGraphicsRectItem):
             except RuntimeError:
                 pass
             self.label_item = None
-        text = self.number
+        if self.is_pass_through:
+            text = "П"
+        else:
+            text = self.number
         self.label_item = QGraphicsTextItem(text, self)
         font = QFont("Arial", 9, QFont.Weight.Bold)
         self.label_item.setFont(font)
@@ -298,24 +306,38 @@ class PanelRect(QGraphicsRectItem):
 
     def set_number(self, number: str):
         self.number = str(number) if number else ""
+        if self.is_pass_through:
+            return
         if self.label_item:
             self.label_item.setPlainText(self.number)
             self._position_label()
         else:
             self._create_label()
 
+    def set_pass_through(self, value: bool):
+        self.is_pass_through = bool(value)
+        self.update_style()
+        self._create_label()
+
+    def set_panel_type(self, panel_type: str):
+        self.panel_type = panel_type
+        self.update_style()
+
     def update_style(self):
         if self.is_channel:
             info = CABLE_TYPES["channel"]
             color = info["color"]
-            # полупрозрачный кабельный канал
             pen = QPen(QColor(color.red(), color.green(), color.blue(), 160), 2)
             brush = QBrush(QColor(color.red(), color.green(), color.blue(), 55))
         else:
             info = CABLE_TYPES.get(self.panel_type, CABLE_TYPES["32A"])
             color = info["color"]
             pen = QPen(color.darker(130), 1.5)
-            brush = QBrush(QColor(color.red(), color.green(), color.blue(), 160))
+            if self.is_pass_through:
+                # проходной — сплошная заливка
+                brush = QBrush(QColor(color.red(), color.green(), color.blue(), 255))
+            else:
+                brush = QBrush(QColor(color.red(), color.green(), color.blue(), 160))
         self.setPen(pen)
         self.setBrush(brush)
 
@@ -336,6 +358,7 @@ class PanelRect(QGraphicsRectItem):
             "type": "channel" if self.is_channel else "panel",
             "panel_type": self.panel_type,
             "number": self.number,
+            "is_pass_through": self.is_pass_through,
             "x": r.x() + pos.x(),
             "y": r.y() + pos.y(),
             "w": r.width(),
@@ -347,7 +370,7 @@ class PanelRect(QGraphicsRectItem):
         rect = QRectF(data["x"], data["y"], data["w"], data["h"])
         is_channel = data.get("type") == "channel"
         return cls(rect, data.get("panel_type", "32A"), is_channel,
-                   data.get("number", ""))
+                   data.get("number", ""), data.get("is_pass_through", False))
 
 
 class PantsItem(QGraphicsPolygonItem):
@@ -627,16 +650,17 @@ class LegendItem(QGraphicsItemGroup):
             self.removeFromGroup(child)
             if child.scene():
                 child.scene().removeItem(child)
-        # только позиции, которые есть на схеме; точка питания не в легенде
         rows = []
         for k, v in CABLE_TYPES.items():
             if self._present_keys is None or k in self._present_keys:
                 rows.append((k, v))
         if self._present_keys is None or "pants" in self._present_keys:
             rows.append(("pants", {"name": "Штаны", "full": "Штаны (разветвление)", "color": QColor(0, 180, 0)}))
+        if self._present_keys is None or "power" in self._present_keys:
+            rows.append(("power", {"name": "Питание", "full": "Точка питания", "color": QColor(255, 210, 0)}))
         if not rows:
             rows = [("empty", {"name": "—", "full": "Нет элементов", "color": QColor(180, 180, 180)})]
-        bg = QGraphicsRectItem(0, 0, 220, 28 + 20 * len(rows))
+        bg = QGraphicsRectItem(0, 0, 230, 28 + 20 * len(rows))
         bg.setBrush(QBrush(QColor(255, 255, 255, 235)))
         bg.setPen(QPen(QColor(80, 80, 80), 1.5))
         self.addToGroup(bg)
@@ -655,15 +679,34 @@ class LegendItem(QGraphicsItemGroup):
                     QPointF(24, y + 12),
                 ])
                 swatch = QGraphicsPolygonItem(tri)
+                swatch.setBrush(QBrush(color))
+                swatch.setPen(QPen(color.darker(120), 1))
+                self.addToGroup(swatch)
+            elif key == "channel":
+                # зебра КК
+                base = QGraphicsRectItem(8, y, 16, 12)
+                base.setBrush(QBrush(QColor(255, 220, 0)))
+                base.setPen(QPen(QColor(60, 60, 60), 1))
+                self.addToGroup(base)
+                for i in range(0, 16, 4):
+                    stripe = QGraphicsRectItem(8 + i, y, 2, 12)
+                    stripe.setBrush(QBrush(QColor(20, 20, 20)))
+                    stripe.setPen(QPen(Qt.PenStyle.NoPen))
+                    self.addToGroup(stripe)
+            elif key == "power":
+                circ = QGraphicsEllipseItem(8, y, 12, 12)
+                circ.setBrush(QBrush(QColor(255, 210, 0)))
+                circ.setPen(QPen(QColor(160, 80, 0), 1.5))
+                self.addToGroup(circ)
             else:
                 swatch = QGraphicsRectItem(8, y, 16, 12)
-            swatch.setBrush(QBrush(color))
-            swatch.setPen(QPen(color.darker(120), 1))
-            self.addToGroup(swatch)
+                swatch.setBrush(QBrush(color))
+                swatch.setPen(QPen(color.darker(120), 1))
+                self.addToGroup(swatch)
             name = info.get("full") or info.get("name", key)
             label = QGraphicsTextItem(name)
             label.setFont(QFont("Arial", 8))
-            label.setDefaultTextColor(QColor(0, 0, 0))  # чёрный текст
+            label.setDefaultTextColor(QColor(0, 0, 0))
             label.setPos(30, y - 3)
             self.addToGroup(label)
             y += 20
@@ -761,6 +804,8 @@ class PlannerScene(QGraphicsScene):
                 keys.add("pants")
             elif isinstance(item, EndCap):
                 keys.add(item.cable_type)
+            elif isinstance(item, PowerPoint):
+                keys.add("power")
         return keys
 
     def add_legend(self, pos=None):
@@ -980,18 +1025,26 @@ class PlannerView(QGraphicsView):
             sc.addItem(self.temp_item)
             self.setFocus()
         elif self.current_tool == "panel":
-            # шуко — квадрат в 2 раза меньше щита
-            size = PANEL_SIZE // 2 if self.current_cable_type == "schuko" else PANEL_SIZE
+            el_scale = getattr(self.parent(), "element_scale", 1.0)
+            base = PANEL_SIZE // 2 if self.current_cable_type == "schuko" else PANEL_SIZE
+            size = base * el_scale
             rect = QRectF(scene_pos.x() - size / 2, scene_pos.y() - size / 2, size, size)
             if self.current_cable_type == "schuko":
                 num = ""
+                is_pass = False
             else:
-                num = sc.get_next_panel_number(self.current_cable_type)
-            self.temp_item = PanelRect(rect, self.current_cable_type, False, num)
+                is_pass = bool(
+                    getattr(self.parent(), "pass_through_cb", None)
+                    and self.parent().pass_through_cb.isChecked()
+                )
+                num = "" if is_pass else sc.get_next_panel_number(self.current_cable_type)
+            self.temp_item = PanelRect(rect, self.current_cable_type, False, num, is_pass)
             sc.addItem(self.temp_item)
             self.drawing = False
             self.item_added.emit(self.temp_item)
             self.temp_item = None
+            if hasattr(self.parent(), "renumber_all_panels"):
+                self.parent().renumber_all_panels()
             if hasattr(self.parent(), "refresh_cable_list"):
                 self.parent().refresh_cable_list()
         elif self.current_tool == "pants":
@@ -1140,6 +1193,8 @@ class PlannerView(QGraphicsView):
             if selected and hasattr(self.parent(), "undo_stack"):
                 cmd = RemoveItemsCommand(self.scene(), selected)
                 self.parent().undo_stack.push(cmd)
+                if hasattr(self.parent(), "renumber_all_panels"):
+                    self.parent().renumber_all_panels()
                 if hasattr(self.parent(), "refresh_cable_list"):
                     self.parent().refresh_cable_list()
             elif selected:
@@ -1147,6 +1202,8 @@ class PlannerView(QGraphicsView):
                     if isinstance(item, LegendItem):
                         self.scene().legend_item = None
                     self.scene().removeItem(item)
+                if hasattr(self.parent(), "renumber_all_panels"):
+                    self.parent().renumber_all_panels()
                 if hasattr(self.parent(), "refresh_cable_list"):
                     self.parent().refresh_cable_list()
         elif event.key() == Qt.Key.Key_Escape:
@@ -1262,13 +1319,63 @@ class MainWindow(QMainWindow):
 
         self.scene = PlannerScene()
         self.view = PlannerView(self.scene)
-        self.setCentralWidget(self.view)
+        self.element_scale = 1.0  # масштаб щитов/штанов/фишек (не линий)
+
+        # центральная колонка: шапка мероприятия + холст
+        central = QWidget()
+        central_layout = QVBoxLayout(central)
+        central_layout.setContentsMargins(0, 0, 0, 0)
+        central_layout.setSpacing(0)
+
+        # ── Шапка: название и дата ──
+        header = QFrame()
+        header.setStyleSheet(
+            "QFrame { background: #FFFFFF; border-bottom: 1px solid #E5E5EA; }"
+            "QLineEdit { border: 1px solid #E5E5EA; border-radius: 8px; padding: 6px 10px;"
+            " background: #F7F7F8; color: #000; font-size: 13px; }"
+            "QLabel { color: #8E8E93; font-weight: 600; border: none; }"
+        )
+        hrow = QHBoxLayout(header)
+        hrow.setContentsMargins(12, 8, 12, 8)
+        hrow.setSpacing(10)
+        hrow.addWidget(QLabel("Мероприятие:"))
+        self.event_name_edit = QLineEdit()
+        self.event_name_edit.setPlaceholderText("Например: Гаражная распродажа")
+        self.event_name_edit.setMinimumWidth(220)
+        hrow.addWidget(self.event_name_edit, 2)
+        hrow.addWidget(QLabel("Дата:"))
+        self.event_date_edit = QLineEdit()
+        self.event_date_edit.setPlaceholderText("2026.12.11")
+        self.event_date_edit.setText(
+            __import__("datetime").datetime.now().strftime("%Y.%m.%d")
+        )
+        self.event_date_edit.setMaximumWidth(120)
+        hrow.addWidget(self.event_date_edit)
+        hrow.addWidget(QLabel("Масштаб эл.:"))
+        btn_scale_minus = QPushButton("−")
+        btn_scale_minus.setFixedWidth(32)
+        btn_scale_minus.clicked.connect(lambda: self.change_element_scale(0.9))
+        hrow.addWidget(btn_scale_minus)
+        self.scale_el_label = QLabel("100%")
+        self.scale_el_label.setStyleSheet("color: #000; font-weight: 600; min-width: 40px;")
+        hrow.addWidget(self.scale_el_label)
+        btn_scale_plus = QPushButton("+")
+        btn_scale_plus.setFixedWidth(32)
+        btn_scale_plus.clicked.connect(lambda: self.change_element_scale(1.1))
+        hrow.addWidget(btn_scale_plus)
+        self.pass_through_cb = QCheckBox("Проходной ЩР")
+        self.pass_through_cb.setStyleSheet("color: #000; border: none;")
+        self.pass_through_cb.setToolTip("Новые щиты — проходные (заливка + «П»)")
+        hrow.addWidget(self.pass_through_cb)
+        central_layout.addWidget(header)
+        central_layout.addWidget(self.view, 1)
+        self.setCentralWidget(central)
 
         self.image_path = None
         self.project_path = None
         self.type_chips = {}
         self.undo_stack = QUndoStack(self)
-        self._clipboard = []  # список to_dict для copy/paste
+        self._clipboard = []
         self._dirty = False
 
         self._apply_ios_style()
@@ -1278,7 +1385,6 @@ class MainWindow(QMainWindow):
         self._create_statusbar()
         self._connect_signals()
 
-        # Ctrl+Z / Ctrl+Y
         act_undo = QAction("Отменить", self)
         act_undo.setShortcut(QKeySequence.StandardKey.Undo)
         act_undo.triggered.connect(self._undo)
@@ -1288,7 +1394,12 @@ class MainWindow(QMainWindow):
         act_redo.triggered.connect(self._redo)
         self.addAction(act_redo)
 
-        # Автосохранение каждые 5 минут
+        # Пробел — глобально (чтобы работал даже без фокуса на view)
+        from PySide6.QtGui import QShortcut
+        self._space_shortcut = QShortcut(QKeySequence(Qt.Key.Key_Space), self)
+        self._space_shortcut.setContext(Qt.ShortcutContext.ApplicationShortcut)
+        self._space_shortcut.activated.connect(self._space_place_panel)
+
         self._autosave_timer = QTimer(self)
         self._autosave_timer.setInterval(AUTOSAVE_INTERVAL_MS)
         self._autosave_timer.timeout.connect(self._autosave)
@@ -1591,6 +1702,118 @@ class MainWindow(QMainWindow):
         self.view.current_cable_type = key
         for k, chip in self.type_chips.items():
             chip.setChecked(k == key)
+        # если есть выбранные элементы — сменить их ток/цвет
+        selected = [
+            it for it in self.scene.selectedItems()
+            if isinstance(it, (CableLine, PanelRect, PantsItem, EndCap))
+        ]
+        if not selected:
+            return
+        for it in selected:
+            if isinstance(it, CableLine):
+                it.set_cable_type(key)
+            elif isinstance(it, PanelRect) and not it.is_channel:
+                if getattr(it, "_auto_schuko_end", False):
+                    continue
+                it.set_panel_type(key)
+            elif isinstance(it, PantsItem):
+                it.panel_type = key
+                it.update_style()
+            elif isinstance(it, EndCap):
+                it.cable_type = key
+                info = CABLE_TYPES.get(key, CABLE_TYPES["32A"])
+                it.setPen(QPen(info["color"].darker(120), 2.5))
+        self.renumber_all_panels()
+        self.refresh_cable_list()
+        self.statusBar().showMessage(f"Тип изменён на {CABLE_TYPES[key]['name']}")
+
+    def project_basename(self) -> str:
+        """Имя файла: 2026.12.11 Гаражная распродажа"""
+        date = (self.event_date_edit.text() or "").strip() or "project"
+        name = (self.event_name_edit.text() or "").strip() or "схема"
+        # убрать недопустимые символы для имени файла
+        safe = "".join(c if c.isalnum() or c in " ._-" else "_" for c in f"{date} {name}")
+        return safe.strip() or "project"
+
+    def change_element_scale(self, factor: float):
+        """Масштаб щитов, штанов, фишек, точек питания (линии не трогаем)."""
+        self.element_scale = max(0.4, min(2.5, self.element_scale * factor))
+        self.scale_el_label.setText(f"{int(self.element_scale * 100)}%")
+        for item in self.scene.items():
+            if isinstance(item, PanelRect) and not item.is_channel:
+                r = item.rect()
+                cx, cy = r.center().x(), r.center().y()
+                base = PANEL_SIZE // 2 if item.panel_type == "schuko" else PANEL_SIZE
+                if getattr(item, "_auto_schuko_end", False):
+                    base = PANEL_SIZE // 2
+                s = base * self.element_scale
+                item.setRect(cx - s / 2, cy - s / 2, s, s)
+                item._position_label()
+            elif isinstance(item, PantsItem):
+                # пересоздать размер через scale transform
+                item.setScale(self.element_scale)
+            elif isinstance(item, PowerPoint):
+                item.setScale(self.element_scale)
+            elif isinstance(item, EndCap):
+                item.setScale(self.element_scale)
+        self.statusBar().showMessage(f"Масштаб элементов: {int(self.element_scale * 100)}%")
+
+    def _space_place_panel(self):
+        """Пробел: ЩР в конец рисуемого кабеля (работает глобально)."""
+        view = self.view
+        if not view.drawing or not isinstance(view.temp_item, CableLine):
+            return
+        sc = self.scene
+        line = view.temp_item.line()
+        end = QPointF(line.x2(), line.y2())
+        ctype = view.current_cable_type
+        size = (PANEL_SIZE // 2 if ctype == "schuko" else PANEL_SIZE) * self.element_scale
+        rect = QRectF(end.x() - size / 2, end.y() - size / 2, size, size)
+        num = "" if ctype == "schuko" else sc.get_next_panel_number(ctype)
+        is_pass = self.pass_through_cb.isChecked() and ctype != "schuko"
+        panel = PanelRect(rect, ctype, False, num, is_pass)
+        sc.addItem(panel)
+        view.item_added.emit(panel)
+        if view.temp_item.length_meters() >= 0.03:
+            view.item_added.emit(view.temp_item)
+        else:
+            sc.removeItem(view.temp_item)
+        view.temp_item = None
+        view.drawing = False
+        view.start_point = None
+        self.renumber_all_panels()
+        self.refresh_cable_list()
+        self.statusBar().showMessage("ЩР поставлен (Пробел)")
+
+    def renumber_all_panels(self):
+        """Отдельная нумерация по каждому типу ЩР после удалений/смен типа."""
+        by_type = defaultdict(list)
+        for item in self.scene.items():
+            if not isinstance(item, PanelRect) or item.is_channel:
+                continue
+            if getattr(item, "_auto_schuko_end", False):
+                continue
+            if item.panel_type == "schuko":
+                continue
+            if item.is_pass_through:
+                continue  # проходные без номера
+            by_type[item.panel_type].append(item)
+        for ptype, items in by_type.items():
+            # сортируем по текущему номеру, затем по позиции
+            def sort_key(it):
+                try:
+                    return (0, int(it.number))
+                except (TypeError, ValueError):
+                    return (1, it.center_point().x())
+            items.sort(key=sort_key)
+            for i, it in enumerate(items, 1):
+                it.set_number(str(i))
+            self.scene.next_panel_numbers[ptype] = len(items) + 1
+        for ptype in TYPE_ORDER:
+            if ptype == "schuko":
+                continue
+            if ptype not in by_type:
+                self.scene.next_panel_numbers[ptype] = 1
 
     def _create_docks(self):
         dock = QDockWidget("Подсчёт", self)
@@ -2264,22 +2487,45 @@ class MainWindow(QMainWindow):
         self.refresh_cable_list()
 
     def build_equipment_list(self):
-        """Составить текстовый список оборудования."""
+        """Список оборудования в Excel."""
         self.refresh_cable_list()
         text = self.summary_label.text()
+        default = str(Path.home() / f"{self.project_basename()} список.xlsx")
         path, _ = QFileDialog.getSaveFileName(
-            self, "Список оборудования",
-            str(Path.home() / "список_оборудования.txt"),
-            "Текст (*.txt);;Все (*)"
+            self, "Список оборудования", default,
+            "Excel (*.xlsx);;Текст (*.txt);;Все (*)"
         )
         if not path:
-            # показать в окне
             QMessageBox.information(self, "Список оборудования", text)
             return
         try:
+            if path.lower().endswith(".xlsx") or not path.lower().endswith(".txt"):
+                if not path.lower().endswith(".xlsx"):
+                    path += ".xlsx"
+                from openpyxl import Workbook
+                from openpyxl.styles import Font, Alignment, PatternFill, Border, Side
+                wb = Workbook()
+                ws = wb.active
+                ws.title = "Список"
+                ws.append([f"Мероприятие: {self.event_name_edit.text()}"])
+                ws.append([f"Дата: {self.event_date_edit.text()}"])
+                ws.append([])
+                header_fill = PatternFill("solid", fgColor="1F4E79")
+                header_font = Font(bold=True, color="FFFFFF")
+                for line in text.split("\n"):
+                    ws.append([line])
+                for cell in ws[1]:
+                    cell.font = Font(bold=True, size=12)
+                wb.save(path)
+            else:
+                with open(path, "w", encoding="utf-8") as f:
+                    f.write(f"{self.event_name_edit.text()}\n{self.event_date_edit.text()}\n\n{text}")
+            QMessageBox.information(self, "Список", f"Сохранено:\n{path}")
+        except ImportError:
+            path = path.rsplit(".", 1)[0] + ".txt"
             with open(path, "w", encoding="utf-8") as f:
                 f.write(text)
-            QMessageBox.information(self, "Список", f"Сохранено:\n{path}")
+            QMessageBox.information(self, "Список", f"openpyxl нет — сохранено как txt:\n{path}")
         except Exception as e:
             QMessageBox.critical(self, "Ошибка", str(e))
 
@@ -2388,41 +2634,90 @@ class MainWindow(QMainWindow):
 
         text = "\n".join(lines)
 
-        # сохранить xlsx если возможно, иначе txt
+        default = str(Path.home() / f"{self.project_basename()} смета.xlsx")
         path, _ = QFileDialog.getSaveFileName(
-            self, "Смета",
-            str(Path.home() / "smeta.xlsx"),
+            self, "Смета", default,
             "Excel (*.xlsx);;Текст (*.txt);;Все (*)"
         )
         if not path:
             QMessageBox.information(self, "Смета", text)
             return
         try:
+            if not path.lower().endswith((".xlsx", ".txt")):
+                path += ".xlsx"
             if path.lower().endswith(".xlsx"):
-                try:
-                    from openpyxl import Workbook
-                    wb = Workbook()
-                    ws = wb.active
-                    ws.title = "Смета"
-                    ws.append(["СПЕЦИФИКАЦИЯ ОБОРУДОВАНИЯ"])
-                    ws.append([])
-                    ws.append(["№", "Оборудование", "Кол-во", "Стоимость, руб.", "Итого, руб."])
-                    for i, (name, qty, price, unit) in enumerate(rows, 1):
-                        ws.append([i, name, qty, price, qty * price])
-                    ws.append([])
-                    ws.append(["Подитог за оборудование, руб.", "", "", "", total])
-                    ws.append(["ИТОГО с УСН, руб.", "", "", "", round(usn, 2)])
-                    wb.save(path)
-                except ImportError:
-                    path = path.rsplit(".", 1)[0] + ".txt"
-                    with open(path, "w", encoding="utf-8") as f:
-                        f.write(text)
+                from openpyxl import Workbook
+                from openpyxl.styles import Font, Alignment, PatternFill, Border, Side, NamedStyle
+                wb = Workbook()
+                ws = wb.active
+                ws.title = "Смета"
+                # цвета как в типовой смете
+                blue_fill = PatternFill("solid", fgColor="1F4E79")
+                light_blue = PatternFill("solid", fgColor="D6EAF8")
+                coral_fill = PatternFill("solid", fgColor="FF7F50")
+                green_fill = PatternFill("solid", fgColor="C6EFCE")
+                yellow_fill = PatternFill("solid", fgColor="FFF2CC")
+                white_font = Font(bold=True, color="FFFFFF", name="Arial", size=11)
+                bold = Font(bold=True, name="Arial", size=11)
+                normal = Font(name="Arial", size=10)
+                thin = Border(
+                    left=Side(style="thin", color="B0B0B0"),
+                    right=Side(style="thin", color="B0B0B0"),
+                    top=Side(style="thin", color="B0B0B0"),
+                    bottom=Side(style="thin", color="B0B0B0"),
+                )
+                ws.merge_cells("A1:E1")
+                ws["A1"] = "СПЕЦИФИКАЦИЯ ОБОРУДОВАНИЯ"
+                ws["A1"].font = white_font
+                ws["A1"].fill = blue_fill
+                ws["A1"].alignment = Alignment(horizontal="center")
+                ws["A2"] = f"МЕРОПРИЯТИЕ: {self.event_name_edit.text()}"
+                ws["A3"] = f"ДАТА: {self.event_date_edit.text()}"
+                ws["A2"].font = bold
+                ws["A3"].font = bold
+                headers = ["№", "Оборудование", "Кол-во", "Стоимость, руб.", "Итого, руб."]
+                ws.append([])
+                hr = 5
+                for col, h in enumerate(headers, 1):
+                    cell = ws.cell(hr, col, h)
+                    cell.font = white_font
+                    cell.fill = blue_fill
+                    cell.alignment = Alignment(horizontal="center")
+                    cell.border = thin
+                for i, (name, qty, price, unit) in enumerate(rows, 1):
+                    r = hr + i
+                    vals = [i, name, qty, price, qty * price]
+                    for col, v in enumerate(vals, 1):
+                        cell = ws.cell(r, col, v)
+                        cell.font = normal
+                        cell.border = thin
+                        if i % 2 == 0:
+                            cell.fill = light_blue
+                total_row = hr + len(rows) + 1
+                ws.cell(total_row, 1, "Подитог за оборудование, руб.").font = bold
+                ws.cell(total_row, 1).fill = yellow_fill
+                ws.cell(total_row, 5, total).font = bold
+                ws.cell(total_row, 5).fill = yellow_fill
+                usn_row = total_row + 1
+                ws.cell(usn_row, 1, "ИТОГО ЗА КОМПЛЕКС УСЛУГ, УСН руб.:").font = white_font
+                ws.cell(usn_row, 1).fill = coral_fill
+                ws.cell(usn_row, 5, round(usn, 2)).font = white_font
+                ws.cell(usn_row, 5).fill = coral_fill
+                ws.column_dimensions["A"].width = 6
+                ws.column_dimensions["B"].width = 48
+                ws.column_dimensions["C"].width = 10
+                ws.column_dimensions["D"].width = 16
+                ws.column_dimensions["E"].width = 16
+                wb.save(path)
             else:
-                if not path.lower().endswith(".txt"):
-                    path += ".txt"
                 with open(path, "w", encoding="utf-8") as f:
                     f.write(text)
             QMessageBox.information(self, "Смета", f"Сохранено:\n{path}\n\nИтого: {total} руб.")
+        except ImportError:
+            path = path.rsplit(".", 1)[0] + ".txt"
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(text)
+            QMessageBox.information(self, "Смета", f"Нужен openpyxl. Сохранено txt:\n{path}")
         except Exception as e:
             QMessageBox.critical(self, "Ошибка сметы", str(e))
 
@@ -2466,8 +2761,11 @@ class MainWindow(QMainWindow):
 
     def _collect_project_data(self):
         data = {
-            "version": 5,
+            "version": 6,
             "app_version": APP_VERSION,
+            "event_name": self.event_name_edit.text(),
+            "event_date": self.event_date_edit.text(),
+            "element_scale": self.element_scale,
             "image_path": self.image_path,
             "bg_rotation": self.scene._bg_rotation,
             "scale_px_per_m": self.scene.scale_px_per_m,
@@ -2507,7 +2805,7 @@ class MainWindow(QMainWindow):
             QMessageBox.information(self, "Проект", f"Сохранено:\n{path}")
 
     def save_project(self):
-        start = self.project_path or str(Path.home() / "project.cableproj")
+        start = self.project_path or str(Path.home() / f"{self.project_basename()}.cableproj")
         path, _ = QFileDialog.getSaveFileName(
             self, "Сохранить проект", start, "Проект (*.cableproj)"
         )
@@ -2647,6 +2945,13 @@ class MainWindow(QMainWindow):
                 k: n for k in TYPE_ORDER if k != "schuko"
             }
         self.scene.next_cable_number = data.get("next_cable_number", 1)
+        if data.get("event_name"):
+            self.event_name_edit.setText(data["event_name"])
+        if data.get("event_date"):
+            self.event_date_edit.setText(data["event_date"])
+        if data.get("element_scale"):
+            self.element_scale = float(data["element_scale"])
+            self.scale_el_label.setText(f"{int(self.element_scale * 100)}%")
         self.scale_label.setText(f"Масштаб: {self.scene.scale_px_per_m:.2f} px/м")
         for d in data.get("items", []):
             t = d.get("type")
@@ -2680,7 +2985,7 @@ class MainWindow(QMainWindow):
     def export_png(self):
         path, _ = QFileDialog.getSaveFileName(
             self, "Экспорт PNG",
-            str(Path.home() / "scheme.png"),
+            str(Path.home() / f"{self.project_basename()}.png"),
             "PNG (*.png)"
         )
         if not path:
@@ -2713,7 +3018,7 @@ class MainWindow(QMainWindow):
     def export_pdf(self):
         path, _ = QFileDialog.getSaveFileName(
             self, "Экспорт PDF (Acrobat)",
-            str(Path.home() / "scheme.pdf"),
+            str(Path.home() / f"{self.project_basename()}.pdf"),
             "PDF (*.pdf)"
         )
         if not path:

@@ -18,10 +18,11 @@ if errorlevel 1 (
     set PY=python
 )
 
-%PY% -c "import PyQt5" 2>nul
+%PY% -c "import PySide6" 2>nul
 if errorlevel 1 (
-    echo Устанавливаю зависимости...
-    %PY% -m pip install PyQt5 Pillow pymupdf
+    echo Устанавливаю зависимости (PySide6)...
+    %PY% -m pip install --upgrade pip
+    %PY% -m pip install PySide6 pymupdf Pillow
 )
 
 echo Запуск...

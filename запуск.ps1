@@ -1,21 +1,18 @@
-# Запуск планировщика схем кабелей и ЩР
-# PowerShell
+# Запуск планировщика схем кабелей и ЩР (PowerShell)
 
 $ErrorActionPreference = "Stop"
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-
 $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 Set-Location $scriptDir
 
 Write-Host "Планировщик схем кабелей и ЩР" -ForegroundColor Cyan
 Write-Host "--------------------------------" -ForegroundColor DarkGray
 
-# Проверка Python
 $python = $null
-foreach ($cmd in @("python", "python3", "py")) {
+foreach ($cmd in @("python", "py", "python3")) {
     try {
         $ver = & $cmd --version 2>&1
-        if ($LASTEXITCODE -eq 0 -or $ver -match "Python") {
+        if ($ver -match "Python") {
             $python = $cmd
             Write-Host "Python: $ver" -ForegroundColor Green
             break
@@ -24,43 +21,25 @@ foreach ($cmd in @("python", "python3", "py")) {
 }
 
 if (-not $python) {
-    Write-Host "Python не найден. Установите Python 3 с https://www.python.org/" -ForegroundColor Red
-    Write-Host "При установке отметьте 'Add Python to PATH'." -ForegroundColor Yellow
-    Read-Host "Нажмите Enter для выхода"
+    Write-Host "Python не найден. Установите с https://www.python.org/" -ForegroundColor Red
+    Read-Host "Enter для выхода"
     exit 1
 }
 
-# Проверка и установка зависимостей
-Write-Host "Проверка зависимостей..." -ForegroundColor DarkGray
-$needInstall = $false
-try {
-    & $python -c "import PyQt5" 2>$null
-    if ($LASTEXITCODE -ne 0) { $needInstall = $true }
-} catch { $needInstall = $true }
+$need = $false
+try { & $python -c "import PySide6" 2>$null; if ($LASTEXITCODE -ne 0) { $need = $true } } catch { $need = $true }
 
-try {
-    & $python -c "import pymupdf" 2>$null
-    if ($LASTEXITCODE -ne 0) { $needInstall = $true }
-} catch { $needInstall = $true }
-
-if ($needInstall) {
-    Write-Host "Устанавливаю PyQt5, Pillow, pymupdf..." -ForegroundColor Yellow
+if ($need) {
+    Write-Host "Устанавливаю PySide6, pymupdf, Pillow..." -ForegroundColor Yellow
     & $python -m pip install --upgrade pip
-    & $python -m pip install PyQt5 Pillow pymupdf
+    & $python -m pip install PySide6 pymupdf Pillow
     if ($LASTEXITCODE -ne 0) {
-        Write-Host "Ошибка установки пакетов." -ForegroundColor Red
-        Read-Host "Нажмите Enter для выхода"
+        Write-Host "Ошибка установки." -ForegroundColor Red
+        Read-Host "Enter"
         exit 1
     }
-    Write-Host "Зависимости установлены." -ForegroundColor Green
 }
 
-# Запуск
-Write-Host "Запуск программы..." -ForegroundColor Cyan
+Write-Host "Запуск..." -ForegroundColor Cyan
 & $python "$scriptDir\cable_planner.py"
-
-if ($LASTEXITCODE -ne 0) {
-    Write-Host ""
-    Write-Host "Программа завершилась с ошибкой." -ForegroundColor Red
-    Read-Host "Нажмите Enter для выхода"
-}
+if ($LASTEXITCODE -ne 0) { Read-Host "Enter для выхода" }
