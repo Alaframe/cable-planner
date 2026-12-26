@@ -56,7 +56,7 @@ except ImportError:
         HAS_PYMUPDF = False
 
 # Версия приложения (отображается в заголовке окна)
-APP_VERSION = "1.7.1"
+APP_VERSION = "1.8.0"
 
 # Порог «концы рядом» (px) для объединения сегментов кабеля
 # Концы линий ближе этого порога (px) — одна линия; 5–7 px уже разные
@@ -76,26 +76,29 @@ def reserve_text(m: int) -> str:
 
 
 def round_meters(m: float) -> int:
-    """Округление метража до 5 м (38 → 40, 12 → 10)."""
+    """Метраж по факту, до целого метра."""
     if m <= 0:
         return 0
-    return max(5, int(round(m / 5.0) * 5))
+    return max(1, int(m + 0.5))
 
 
 CABLE_TYPES = {
-    "125A":   {"name": "125А",     "full": "Кабель 125А",      "color": QColor(255, 220, 0), "pen_width": 4,   "key": "1"},
-    "63A":    {"name": "63А",      "full": "Кабель 63А",       "color": QColor(255, 140, 0), "pen_width": 3.5, "key": "2"},
-    "32A":    {"name": "32А",      "full": "Кабель 32А",       "color": QColor(0, 180, 0),   "pen_width": 3,   "key": "3"},
-    "16A":    {"name": "16А-3ф",   "full": "Кабель 16А-3ф",    "color": QColor(0, 100, 255), "pen_width": 2.5, "key": "4"},
-    "1ph32A": {"name": "1Ф32А",    "full": "Кабель 1Ф32А",     "color": QColor(148, 0, 211), "pen_width": 2.5, "key": "5"},
-    "schuko": {"name": "Шуко",     "full": "Шуко",             "color": QColor(40, 40, 40),  "pen_width": 2,   "key": "6"},
+    "125A":   {"name": "125А",   "full": "Кабель 125А",   "color": QColor("#FFE5A0"), "pen_width": 4,   "key": "1"},
+    "63A":    {"name": "63А",    "full": "Кабель 63А",    "color": QColor("#B10202"), "pen_width": 3.5, "key": "2"},
+    "32A":    {"name": "32А",    "full": "Кабель 32А",    "color": QColor("#11734B"), "pen_width": 3,   "key": "3"},
+    "16A":    {"name": "16А-3ф", "full": "Кабель 16А-3ф", "color": QColor("#0A53A8"), "pen_width": 2.5, "key": "4"},
+    "schuko": {"name": "Шуко",   "full": "Шуко",          "color": QColor(40, 40, 40), "pen_width": 2,  "key": "5"},
+    "1ph32A": {"name": "1Ф32А",  "full": "Кабель 1Ф32А",  "color": QColor(148, 0, 211), "pen_width": 2.5, "key": "6"},
+    "400A":   {"name": "400А",   "full": "Кабель 400А",   "color": QColor("#30D5C8"), "pen_width": 5,   "key": "7"},
     "channel": {"name": "КК",      "full": "Кабельный канал",  "color": QColor(255, 220, 0), "pen_width": 8,   "key": ""},
 }
 
 # Порядок типов в списке и в итоге
-TYPE_ORDER = ["125A", "63A", "32A", "16A", "1ph32A", "schuko"]
+TYPE_ORDER = ["400A", "125A", "63A", "32A", "16A", "schuko", "1ph32A"]
 
-# Клавиши 1–6 → тип
+PANEL_TITLES = {"16A": "Переходник 16А 380V — SCHUKO", "schuko": "Розетки шуко"}
+
+# Клавиши 1–7 → тип
 KEY_TO_TYPE = {v["key"]: k for k, v in CABLE_TYPES.items() if v.get("key")}
 
 
@@ -305,7 +308,9 @@ class PanelRect(QGraphicsRectItem):
         self.label_item = QGraphicsTextItem(text, self)
         font = QFont("Arial", 9, QFont.Weight.Bold)
         self.label_item.setFont(font)
-        self.label_item.setDefaultTextColor(QColor(0, 0, 0))
+        fill = CABLE_TYPES.get(self.panel_type, CABLE_TYPES["32A"])["color"]
+        dark = fill.lightness() < 90
+        self.label_item.setDefaultTextColor(QColor("#FFFFFF") if dark else QColor("#000000"))
         self.label_item.setZValue(20)
         self._position_label()
 
@@ -337,6 +342,7 @@ class PanelRect(QGraphicsRectItem):
     def set_panel_type(self, panel_type: str):
         self.panel_type = panel_type
         self.update_style()
+        self._create_label()
 
     def update_style(self):
         if self.is_channel:
@@ -1232,7 +1238,7 @@ class PlannerView(QGraphicsView):
         super().mouseDoubleClickEvent(event)
 
     def keyPressEvent(self, event):
-        # Выбор цвета клавишами 1–6
+        # Выбор цвета клавишами 1–7
         text = event.text()
         if text in KEY_TO_TYPE:
             tkey = KEY_TO_TYPE[text]
@@ -1330,6 +1336,13 @@ class TypeChip(QPushButton):
 
 # ==================== Диалог текста ====================
 
+TEXT_COLORS = (
+    ("Чёрный", "#000000"), ("Красный", "#E00000"), ("Оранжевый", "#FF8C00"),
+    ("Жёлтый", "#FFC000"), ("Зелёный", "#00A000"), ("Синий", "#0066FF"),
+    ("Фиолетовый", "#8000C0"), ("Серый", "#808080"), ("Белый", "#FFFFFF"),
+)
+
+
 class TextFormatDialog(QDialog):
     """Форматирование текста как в Word: размер, жирность, курсив"""
     def __init__(self, parent=None, item=None):
@@ -1356,6 +1369,26 @@ class TextFormatDialog(QDialog):
         self.italic_cb.setChecked(item.italic if item else False)
         layout.addRow("", self.italic_cb)
 
+        self.color = QColor(item.text_color) if item else QColor("#000000")
+        swatches = QHBoxLayout()
+        self.color_group = QButtonGroup(self)
+        for title, code in TEXT_COLORS:
+            b = QPushButton()
+            b.setCheckable(True)
+            b.setToolTip(title)
+            b.setFixedSize(28, 28)
+            b.setStyleSheet(
+                f"QPushButton {{ background: {code}; border: 1px solid #999999;"
+                f" border-radius: 6px; padding: 0; }}"
+                f"QPushButton:hover {{ background: {code}; }}"
+                f"QPushButton:checked {{ border: 3px solid #007AFF; }}")
+            b.setChecked(QColor(code) == self.color)
+            b.clicked.connect(lambda _=False, c=code: setattr(self, "color", QColor(c)))
+            self.color_group.addButton(b)
+            swatches.addWidget(b)
+        swatches.addStretch()
+        layout.addRow("Цвет:", swatches)
+
         hint = QLabel("Шрифт: Times New Roman")
         hint.setStyleSheet("color: #666;")
         layout.addRow(hint)
@@ -1373,7 +1406,7 @@ class TextFormatDialog(QDialog):
             "font_size": self.size_spin.value(),
             "bold": self.bold_cb.isChecked(),
             "italic": self.italic_cb.isChecked(),
-            "color": QColor(0, 0, 0),
+            "color": self.color,
         }
 
 
@@ -1486,7 +1519,7 @@ class MainWindow(QMainWindow):
         self._autosave_timer.start()
 
         self.statusBar().showMessage(
-            "План → масштаб → рисуйте | 1–6 цвет | Ctrl+клик выбор | Ctrl+C/V копирование"
+            "План → масштаб → рисуйте | 1–7 цвет | Ctrl+клик выбор | Ctrl+C/V копирование"
         )
 
     def closeEvent(self, event):
@@ -1685,11 +1718,13 @@ class MainWindow(QMainWindow):
         self.kk_kind = "outdoor"
         self.kk_button = QToolButton()
         self.kk_button.setCheckable(True)
-        self.kk_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        self.kk_button.setPopupMode(QToolButton.ToolButtonPopupMode.DelayedPopup)
         kk_menu = QMenu(self.kk_button)
         for kind, title in (("outdoor", "Уличный"), ("office", "Офисный")):
             kk_menu.addAction(title, lambda k=kind: self.choose_channel(k))
         self.kk_button.setMenu(kk_menu)
+        self.kk_button.clicked.connect(lambda: self.choose_channel("outdoor"))
+        self.kk_button.setToolTip("Клик — уличный КК; нажать и удерживать — выбор")
         self.kk_button.setText("▬ КК: Уличный")
         self.tool_actions["channel"].toggled.connect(self.kk_button.setChecked)
         tb.insertWidget(self.tool_actions["power"], self.kk_button)
@@ -1764,7 +1799,7 @@ class MainWindow(QMainWindow):
         row.setContentsMargins(8, 4, 8, 4)
         row.setSpacing(6)
 
-        lbl = QLabel("Тип (1–6)")
+        lbl = QLabel("Тип (1–7)")
         lbl.setStyleSheet("border: none; color: #8E8E93; font-size: 12px; font-weight: 600;")
         row.addWidget(lbl)
 
@@ -1894,6 +1929,7 @@ class MainWindow(QMainWindow):
         self.cable_list.hide()
         self.summary_label = QLabel("")
         self.summary_label.setTextFormat(Qt.TextFormat.RichText)
+        self.summary_label.setWordWrap(True)
         self.summary_label.setAlignment(Qt.AlignmentFlag.AlignTop)
         self.summary_label.setStyleSheet(
             "background: #FFFFFF; color: #000000; padding: 10px; font-size: 13px;")
@@ -2456,12 +2492,13 @@ class MainWindow(QMainWindow):
             if m:
                 add(info["color"], f'{info["full"]}: <b>{m} м</b> {reserve_text(m)}')
             if panel_counts.get(key):
-                title = "Розетки шуко" if key == "schuko" else f'ЩР {info["name"]}'
+                title = PANEL_TITLES.get(key, f'ЩР {info["name"]}')
                 add(info["color"], f'{title}: <b>{panel_counts[key]} шт</b>')
             if pants_counts.get(key):
                 add(info["color"], f'Штаны {info["name"]}: <b>{pants_counts[key]} шт</b>')
-        for kind, title, color in (("outdoor", "КК уличный", QColor(255, 220, 0)),
-                                   ("office", "КК офисный", QColor(140, 140, 140))):
+        pink = QColor("#FF4FA3")
+        for kind, title, color in (("outdoor", "КК уличный", pink),
+                                   ("office", "КК офисный", pink)):
             m = round_meters(sum(ln for it, ln in channel_items if it.kind == kind))
             if m:
                 add(color, f'{title}: <b>{m} м</b> {reserve_text(m)}')
@@ -2566,7 +2603,7 @@ class MainWindow(QMainWindow):
                 cnt = panel_counts.get(key, 0)
                 if cnt:
                     info = CABLE_TYPES[key]
-                    add_row(f"ЩР {info['name']}", cnt, "шт", self._fill_hex(info["color"]))
+                    add_row(PANEL_TITLES.get(key, f"ЩР {info['name']}"), cnt, "шт", self._fill_hex(info["color"]))
 
             # Шуко розетки
             sc = panel_counts.get("schuko", 0)
@@ -2641,17 +2678,18 @@ class MainWindow(QMainWindow):
                 kind = getattr(it, "kind", "outdoor")
                 channel[kind] += side / max(self.scene.scale_px_per_m, 0.01)
 
-        qty = {row: 0 for row in range(26, 41)}
+        qty = {row: 0 for row in range(26, 43)}
         # тип кабеля -> строка шаблона (1Ф32А идёт в строку 5х6)
-        for key, row in (("125A", 26), ("63A", 28), ("32A", 30), ("1ph32A", 30),
-                         ("16A", 32), ("schuko", 34)):
+        for key, row in (("400A", 26), ("125A", 28), ("63A", 30), ("32A", 32),
+                         ("1ph32A", 32), ("16A", 34), ("schuko", 36)):
             qty[row] += round_meters(meters.get(key, 0))
-        qty[27] = panels.get("125A", 0)
-        qty[29] = panels.get("63A", 0)
-        qty[31] = sum(panels.get(k, 0) for k in ("32A", "16A", "1ph32A"))
-        qty[33] = panels.get("schuko", 0)
-        qty[36] = round_meters(channel.get("outdoor", 0))
-        qty[37] = round_meters(channel.get("office", 0))
+        qty[27] = panels.get("400A", 0)
+        qty[29] = panels.get("125A", 0)
+        qty[31] = panels.get("63A", 0)
+        qty[33] = sum(panels.get(k, 0) for k in ("32A", "1ph32A"))
+        qty[35] = panels.get("16A", 0) + panels.get("schuko", 0)  # переходник SCHUKO
+        qty[38] = round_meters(channel.get("outdoor", 0))
+        qty[39] = round_meters(channel.get("office", 0))
         return qty
 
     def _write_estimate(self, path: str):
@@ -2670,7 +2708,7 @@ class MainWindow(QMainWindow):
         for row, qty in quantities.items():
             ws.cell(row, 4, qty)                      # D: кол-во
             ws.cell(row, 7, self.period_coeff())      # G: коэффициент
-        ws["G45"] = days                              # дежурный — каждый день
+        ws["G47"] = days                              # дежурный — каждый день
         # убрать всё, чего нет на схеме
         self._trim_estimate(ws, {r for r, q in quantities.items() if not q})
         wb.save(path)
@@ -2683,10 +2721,10 @@ class MainWindow(QMainWindow):
         merged = [m.bounds for m in ws.merged_cells.ranges if m.min_row >= 26]
         for m in [m for m in ws.merged_cells.ranges if m.min_row >= 26]:
             ws.merged_cells.remove(m)
-        heights = {r: ws.row_dimensions[r].height for r in range(26, 56)}
+        heights = {r: ws.row_dimensions[r].height for r in range(26, 58)}
         for row in sorted(drop, reverse=True):
             ws.delete_rows(row)
-        for r in range(26, 56):
+        for r in range(26, 58):
             ws.row_dimensions[r].height = None
         for r, height in heights.items():
             if r not in drop:
@@ -2697,7 +2735,7 @@ class MainWindow(QMainWindow):
                                start_column=c1, end_column=c2)
 
         # (строки раздела в шаблоне, строка подытога)
-        sections = ((range(26, 41), 41), (range(44, 47), 47), (range(50, 51), 51))
+        sections = ((range(26, 43), 43), (range(46, 49), 49), (range(52, 53), 53))
         for rows, total in sections:
             kept = [new(r) for r in rows if r not in drop]
             for number, r in enumerate(kept, 1):
@@ -2707,8 +2745,8 @@ class MainWindow(QMainWindow):
                 ws.cell(r, 8, f"={price}{r}*{count}{r}*G{r}")
             ws.cell(new(total), 8,
                     f"=SUM(H{kept[0]}:H{kept[-1]})" if kept else 0)
-        ws.cell(new(53), 8, f"=H{new(41)}+H{new(47)}+H{new(51)}")
-        ws.cell(new(55), 8, f"=H{new(53)}/0.88")
+        ws.cell(new(55), 8, f"=H{new(43)}+H{new(49)}+H{new(53)}")
+        ws.cell(new(57), 8, f"=H{new(55)}/0.88")
 
     def build_estimate(self):
         """Смета по шаблону заказчика."""
