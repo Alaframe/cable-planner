@@ -17,6 +17,7 @@
 """
 
 import sys
+import time
 import json
 import math
 import base64
@@ -57,7 +58,7 @@ except ImportError:
         HAS_PYMUPDF = False
 
 # Версия приложения (отображается в заголовке окна)
-APP_VERSION = "2.0.0"
+APP_VERSION = "2.1.0"
 
 # Порог «концы рядом» (px) для объединения сегментов кабеля
 # Концы линий ближе этого порога (px) — одна линия; 5–7 px уже разные
@@ -144,6 +145,8 @@ class RemoveItemsCommand(QUndoCommand):
 # ==================== Элементы ====================
 
 class CableLine(QGraphicsLineItem):
+    numbering = False   # показывать номера линий
+
     def __init__(self, p1, p2, cable_type="32A", scale_px_per_m=1.0,
                  number=0, run_meters=0, show_label=False, parent=None):
         super().__init__(QLineF(p1, p2), parent)
@@ -172,13 +175,15 @@ class CableLine(QGraphicsLineItem):
             self.label_item = None
         if not self.show_label:
             return
-        # на схеме длину шуко не пишем
-        if self.cable_type == "schuko":
-            return
+        parts = []
+        if CableLine.numbering and self.number:
+            parts.append(f"№{self.number}")
         meters = round_meters(self.run_meters)
-        if meters <= 0:
+        if meters > 0 and self.cable_type != "schuko":   # длину шуко не пишем
+            parts.append(f"{meters}м")
+        if not parts:
             return
-        text = f"{meters}м"
+        text = " ".join(parts)
         self.label_item = QGraphicsTextItem(text, self)
         font = QFont("Times New Roman", 9, QFont.Weight.Bold)
         self.label_item.setFont(font)
@@ -708,6 +713,53 @@ class CalloutItem(QGraphicsPathItem):
                    d.get("text", ""), d.get("color"), d.get("font_size", 14))
 
 
+class ImageItem(QGraphicsPixmapItem):
+    """Картинка на плане: двигать мышью, тянуть за правый нижний угол — размер."""
+    def __init__(self, pixmap: QPixmap, parent=None):
+        super().__init__(pixmap, parent)
+        self._resizing = False
+        self.setTransformationMode(Qt.TransformationMode.SmoothTransformation)
+        self.setFlags(QGraphicsItem.GraphicsItemFlag.ItemIsSelectable |
+                      QGraphicsItem.GraphicsItemFlag.ItemIsMovable)
+        self.setZValue(-5)   # над планом, под кабелями
+
+    def mousePressEvent(self, event):
+        grip = 18 / max(self.scale(), 0.01)
+        corner = event.pos() - self.boundingRect().bottomRight()
+        self._resizing = abs(corner.x()) < grip and abs(corner.y()) < grip
+        if not self._resizing:
+            super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if self._resizing:
+            width = event.scenePos().x() - self.scenePos().x()
+            self.setScale(max(20.0, width) / max(1, self.pixmap().width()))
+        else:
+            super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event):
+        if not self._resizing:
+            super().mouseReleaseEvent(event)
+        self._resizing = False
+
+    def to_dict(self):
+        data = QByteArray()
+        buf = QBuffer(data)
+        buf.open(QIODevice.OpenModeFlag.WriteOnly)
+        self.pixmap().save(buf, "PNG")
+        return {"type": "image", "x": self.pos().x(), "y": self.pos().y(), "scale": self.scale(),
+                "data": bytes(data.toBase64()).decode("ascii")}
+
+    @classmethod
+    def from_dict(cls, d):
+        pix = QPixmap()
+        pix.loadFromData(QByteArray.fromBase64(d["data"].encode("ascii")))
+        item = cls(pix)
+        item.setScale(d.get("scale", 1.0))
+        item.setPos(d.get("x", 0), d.get("y", 0))
+        return item
+
+
 class TileDrag(QObject):
     """Перетаскивание кнопок-плиток мышью. move(кнопка, глобальная_точка) переставляет."""
     def __init__(self, move, done, parent=None):
@@ -719,6 +771,7 @@ class TileDrag(QObject):
         t = event.type()
         if t == QEvent.Type.MouseButtonPress and event.button() == Qt.MouseButton.LeftButton:
             self.start, self.dragging = event.globalPosition().toPoint(), False
+            self.pressed_at = time.monotonic()
         elif t == QEvent.Type.MouseMove and self.start is not None:
             pos = event.globalPosition().toPoint()
             if self.dragging or (pos - self.start).manhattanLength() > QApplication.startDragDistance():
@@ -736,6 +789,11 @@ class TileDrag(QObject):
                 obj.unsetCursor()
                 self.done()
                 return True   # перетаскивание — не клик
+            menu = getattr(obj, "hold_menu", None)
+            if menu is not None and time.monotonic() - self.pressed_at >= 0.45:
+                obj.setDown(False)
+                menu.exec(obj.mapToGlobal(obj.rect().bottomLeft()))
+                return True
         return False
 
 
@@ -1034,25 +1092,50 @@ class PlannerView(QGraphicsView):
         sc.addItem(panel)
         self.item_added.emit(panel)
 
+    def start_segment(self, pos: QPointF):
+        self.temp_item = CableLine(pos, pos, self.current_cable_type,
+                                   self.scene().scale_px_per_m, number=0, show_label=False)
+        self.scene().addItem(self.temp_item)
+        self.drawing = True
+        self.start_point = pos
+        self.setFocus()
+
+    def commit_segment(self, pos: QPointF, with_panel=False):
+        """Заканчивает отрезок в pos и сразу начинает следующий."""
+        line = self.temp_item.line()
+        if QLineF(line.p1(), pos).length() >= 6:
+            line.setP2(pos)
+            self.temp_item.setLine(line)
+            self.item_added.emit(self.temp_item)
+        else:
+            if not with_panel:
+                return            # повторный клик в ту же точку
+            self.scene().removeItem(self.temp_item)
+        self.temp_item = None
+        if with_panel:
+            self.place_panel(pos)
+        self.mw().renumber_all_panels()
+        self.mw().refresh_cable_list()
+        self.start_segment(pos)
+
+    def cancel_line(self):
+        """Esc: прервать построение, уже поставленные отрезки остаются."""
+        if isinstance(self.temp_item, CableLine):
+            self.scene().removeItem(self.temp_item)
+            self.temp_item = None
+            self.drawing = False
+            self.start_point = None
+
     def space_pressed(self):
         pos = self.cursor_scene_pos
         if pos is None:
             return
         if self.drawing and isinstance(self.temp_item, CableLine):
-            line = self.temp_item.line()
-            line.setP2(pos)
-            self.temp_item.setLine(line)
-            if self.temp_item.length_meters() >= 0.03:
-                self.item_added.emit(self.temp_item)
-            else:
-                self.scene().removeItem(self.temp_item)
-            self.temp_item = None
-            self.drawing = False
-            self.start_point = None
-        self.place_panel(pos)
-        self.mw().renumber_all_panels()
-        self.mw().refresh_cable_list()
-        self.statusBar_msg("ЩР поставлен (Пробел)")
+            self.commit_segment(pos, with_panel=True)
+        else:
+            self.place_panel(pos)
+            self.mw().renumber_all_panels()
+            self.mw().refresh_cable_list()
 
     def mw(self):
         """Главное окно приложения (не путать с parent() = контейнер)."""
@@ -1139,7 +1222,7 @@ class PlannerView(QGraphicsView):
             item = self.scene().itemAt(scene_pos, self.transform())
             while item and item.parentItem():
                 if isinstance(item, (CableLine, PanelRect, PantsItem, PowerPoint,
-                                     TextAnnotation, LegendItem, ChannelItem, EndCap, CalloutItem)):
+                                     TextAnnotation, LegendItem, ChannelItem, EndCap, CalloutItem, ImageItem)):
                     break
                 item = item.parentItem()
             if hasattr(self.mw(), "set_tool"):
@@ -1149,12 +1232,17 @@ class PlannerView(QGraphicsView):
             self.setDragMode(QGraphicsView.DragMode.RubberBandDrag)
             self.scene().clearSelection()
             if item and isinstance(item, (CableLine, PanelRect, PantsItem, PowerPoint,
-                                          TextAnnotation, LegendItem, ChannelItem, EndCap, CalloutItem)):
+                                          TextAnnotation, LegendItem, ChannelItem, EndCap, CalloutItem, ImageItem)):
                 item.setSelected(True)
             super().mousePressEvent(event)
             return
 
         # Shift + ЛКМ — рисовать кабель при любом инструменте
+        # идёт построение линии: клик задаёт конец отрезка, от него тянется следующий
+        if (event.button() == Qt.MouseButton.LeftButton and self.drawing
+                and isinstance(self.temp_item, CableLine)):
+            self.commit_segment(scene_pos)
+            return
         shift = bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier)
         tool = "cable" if shift else self.current_tool
         if tool == "select":
@@ -1260,6 +1348,10 @@ class PlannerView(QGraphicsView):
         if event.button() != Qt.MouseButton.LeftButton or not self.drawing:
             super().mouseReleaseEvent(event)
             return
+        if isinstance(self.temp_item, CableLine):
+            # протянули с зажатой кнопкой — отрезок готов; просто клик — ждём конец
+            self.commit_segment(self.mapToScene(event.position().toPoint()))
+            return
         self.drawing = False
         if self.temp_item:
             if isinstance(self.temp_item, CableLine):
@@ -1279,6 +1371,9 @@ class PlannerView(QGraphicsView):
             self.mw().refresh_cable_list()
 
     def mouseDoubleClickEvent(self, event):
+        if self.drawing and isinstance(self.temp_item, CableLine):
+            self.mousePressEvent(event)   # быстрые клики не теряются
+            return
         if event.button() == Qt.MouseButton.LeftButton and self.current_tool == "select":
             scene_pos = self.mapToScene(event.position().toPoint())
             item = self.scene().itemAt(scene_pos, self.transform())
@@ -1324,7 +1419,7 @@ class PlannerView(QGraphicsView):
             return
         if event.key() == Qt.Key.Key_Delete:
             selected = [it for it in self.scene().selectedItems()
-                        if not isinstance(it, QGraphicsPixmapItem)]
+                        if it is not self.scene().background_item]
             if selected and hasattr(self.mw(), "undo_stack"):
                 cmd = RemoveItemsCommand(self.scene(), selected)
                 self.mw().undo_stack.push(cmd)
@@ -1343,6 +1438,7 @@ class PlannerView(QGraphicsView):
                     self.mw().refresh_cable_list()
         elif event.key() == Qt.Key.Key_Escape:
             self.cancel_frame()
+            self.cancel_line()
             self.current_tool = "select"
             self.scale_mode = False
             self.setDragMode(QGraphicsView.DragMode.RubberBandDrag)
@@ -1612,6 +1708,7 @@ class MainWindow(QMainWindow):
         file_menu = QMenu(file_btn)
         file_menu.addAction("Открыть план (картинка / PDF)", self.open_image)
         file_menu.addAction("Открыть проект (.cableproj)", self.load_project)
+        file_menu.addAction("Вставить картинку из буфера (Ctrl+V)", self.paste_image_menu)
         file_menu.addSeparator()
         save_as = file_menu.addMenu("Сохранить как")
         save_as.addAction("Как проект (.cableproj)", self.save_project)
@@ -1626,7 +1723,8 @@ class MainWindow(QMainWindow):
         bg_menu.addSeparator()
         bg_menu.addAction("Удалить", self.remove_background)
         bg_menu.addAction("Вернуть", self.restore_background)
-        file_btn.setMenu(file_menu)
+        file_btn.clicked.connect(
+            lambda: file_menu.exec(file_btn.mapToGlobal(file_btn.rect().bottomLeft())))
         tb.addWidget(file_btn)
 
         tb.addSeparator()
@@ -1659,14 +1757,13 @@ class MainWindow(QMainWindow):
         self.kk_kind = "outdoor"
         self.kk_button = QToolButton()
         self.kk_button.setCheckable(True)
-        self.kk_button.setPopupMode(QToolButton.ToolButtonPopupMode.DelayedPopup)
         kk_menu = QMenu(self.kk_button)
         for kind, title in (("outdoor", "Уличный"), ("office", "Офисный")):
             kk_menu.addAction(title, lambda k=kind: self.choose_channel(k))
-        self.kk_button.setMenu(kk_menu)
+        self.kk_button.hold_menu = kk_menu
         self.kk_button.clicked.connect(lambda: self.choose_channel("outdoor"))
         self.kk_button.setToolTip("Клик — уличный КК; нажать и удерживать — выбор")
-        self.kk_button.setText("КК: Уличный")
+        self.kk_button.setText("КК")
         self.tool_actions["channel"].toggled.connect(self.kk_button.setChecked)
         self.kk_action = tb.insertWidget(self.tool_actions["power"], self.kk_button)
 
@@ -1675,12 +1772,11 @@ class MainWindow(QMainWindow):
         self.panel_button = QToolButton()
         self.panel_button.setCheckable(True)
         self.panel_button.setText("ЩР")
-        self.panel_button.setPopupMode(QToolButton.ToolButtonPopupMode.DelayedPopup)
         self.panel_button.setToolTip("Клик — ЩР; нажать и удерживать — проходной")
         panel_menu = QMenu(self.panel_button)
         panel_menu.addAction("ЩР", lambda: self.set_panel_kind(False))
         panel_menu.addAction("Проходной ЩР", lambda: self.set_panel_kind(True))
-        self.panel_button.setMenu(panel_menu)
+        self.panel_button.hold_menu = panel_menu
         self.panel_button.clicked.connect(lambda: self.set_panel_kind(False))
         self.tool_actions["panel"].toggled.connect(self.panel_button.setChecked)
         pants = self.tool_actions["pants"]
@@ -1732,7 +1828,7 @@ class MainWindow(QMainWindow):
 
     def choose_channel(self, kind: str):
         self.kk_kind = kind
-        self.kk_button.setText("КК: " + ("Уличный" if kind == "outdoor" else "Офисный"))
+        self.kk_button.setText("КК" if kind == "outdoor" else "КК офис")
         self.tool_actions["channel"].setChecked(True)
         self.kk_button.setChecked(True)
         self.set_tool("channel")
@@ -1776,6 +1872,8 @@ class MainWindow(QMainWindow):
         bar.addWidget(frame)
 
     def _on_chip(self, key):
+        if isinstance(self.view.temp_item, CableLine):
+            self.view.temp_item.set_cable_type(key)
         self.view.current_cable_type = key
         for k, chip in self.type_chips.items():
             chip.setChecked(k == key)
@@ -1849,6 +1947,20 @@ class MainWindow(QMainWindow):
                 and not isinstance(QApplication.focusWidget(), (QLineEdit, QAbstractSpinBox))):
             self.select_all()
             return True
+        if (event.type() == QEvent.Type.KeyPress and event.key() == Qt.Key.Key_Escape
+                and self.view.drawing):
+            self.view.cancel_line()
+            return True
+        if (event.type() == QEvent.Type.MouseButtonPress and isinstance(obj, QAbstractButton)
+                and not isinstance(obj, TypeChip)):
+            self.view.cancel_line()
+        if (event.type() == QEvent.Type.KeyPress
+                and event.modifiers() == Qt.KeyboardModifier.ControlModifier
+                and (event.key() == Qt.Key.Key_V or event.nativeVirtualKey() == 0x56)
+                and QApplication.activeModalWidget() is None
+                and not isinstance(QApplication.focusWidget(), (QLineEdit, QAbstractSpinBox))):
+            self.paste_clipboard()
+            return True
         return super().eventFilter(obj, event)
 
     def renumber_all_panels(self):
@@ -1900,7 +2012,12 @@ class MainWindow(QMainWindow):
         toggle.setText("Сводка")
         toggle.setToolTip("Показать / скрыть список оборудования справа (F2)")
         toggle.setShortcut(QKeySequence("F2"))
-        self.main_toolbar.insertAction(self.tool_actions["select"], toggle)
+        self.main_toolbar.addAction(toggle)
+        self.act_numbering = QAction("Нумерация", self)
+        self.act_numbering.setCheckable(True)
+        self.act_numbering.setToolTip("Показывать / скрывать номера линий")
+        self.act_numbering.toggled.connect(self.set_numbering)
+        self.main_toolbar.addAction(self.act_numbering)
         self._make_tiles_movable()
         self.refresh_cable_list()
         self._dirty = False
@@ -1960,6 +2077,10 @@ class MainWindow(QMainWindow):
             self._dirty = True
         return True
 
+    def set_numbering(self, on: bool):
+        CableLine.numbering = on
+        self.refresh_cable_list()
+
     def select_all(self):
         self.set_tool("select")
         self.tool_actions["select"].setChecked(True)
@@ -1980,6 +2101,7 @@ class MainWindow(QMainWindow):
         tb, row = self.main_toolbar, self.chip_row
         names = {a: (a.text() or "") for a in tb.actions()}
         names[self.kk_action], names[self.panel_action] = "КК", "ЩР"
+        names[next(a for a in tb.actions() if not a.isSeparator())] = "Файл"
         for a, name in names.items():
             a.setObjectName(name)
 
@@ -2035,6 +2157,7 @@ class MainWindow(QMainWindow):
             chip.installEventFilter(self._chip_drag)
 
     def set_tool(self, tool):
+        self.view.cancel_line()
         self.view.current_tool = tool
         self.view.scale_mode = False
         if tool == "select":
@@ -2645,43 +2768,28 @@ class MainWindow(QMainWindow):
                     cell.fill = fill
                     cell.border = thin
 
-            # Кабели отдельно по типам
             meters_by = defaultdict(float)
             for run in runs:
                 meters_by[run["type"]] += run["length"]
-            for key in TYPE_ORDER:
-                m = round_meters(meters_by.get(key, 0))
-                if m <= 0:
-                    continue
+
+            # по амперам: кабель, следом щиты того же номинала
+            for key in [k for k in TYPE_ORDER if k != "schuko"]:
                 info = CABLE_TYPES[key]
-                add_row(info["full"], m, "м", self._list_hex(key))
+                add_row(info["full"], round_meters(meters_by.get(key, 0)), "м", self._list_hex(key))
+                add_row(PANEL_TITLES.get(key, f"ЩР {info['name']}"), panel_counts.get(key, 0),
+                        "шт", self._list_hex(key))
+                add_row(f"Штаны {info['name']}", pants_counts.get(key, 0), "шт", self._list_hex(key))
 
-            # Щиты
-            for key in TYPE_ORDER:
-                if key == "schuko":
-                    continue
-                cnt = panel_counts.get(key, 0)
-                if cnt:
-                    info = CABLE_TYPES[key]
-                    add_row(PANEL_TITLES.get(key, f"ЩР {info['name']}"), cnt, "шт", self._list_hex(key))
+            # шуко
+            dark = self._fill_hex(CABLE_TYPES["schuko"]["color"])
+            add_row("Шуко", round_meters(meters_by.get("schuko", 0)), "м", dark)
+            add_row("Переходник SCHUKO", panel_counts.get("schuko", 0), "шт", dark)
+            add_row(f"Штаны {CABLE_TYPES['schuko']['name']}", pants_counts.get("schuko", 0), "шт", dark)
 
-            # Шуко розетки
-            sc = panel_counts.get("schuko", 0)
-            if sc:
-                add_row("Переходник SCHUKO", sc, "шт", self._fill_hex(CABLE_TYPES["schuko"]["color"]))
-
-            # Штаны
-            for key in TYPE_ORDER:
-                cnt = pants_counts.get(key, 0)
-                if cnt:
-                    info = CABLE_TYPES.get(key, {})
-                    add_row(f"Штаны {info.get('name', key)}", cnt, "шт",
-                            self._list_hex(key))
-
-            # КК — белый фон
-            ch = round_meters(channel_len)
-            if ch:
-                add_row("КК (кабельный канал)", ch, "м", "FFDC00")
+            add_row("КК (кабельный канал)", round_meters(channel_len), "м", "FFDC00")
+            # огнетушитель — к каждому щиту от 63А
+            add_row("Огнетушитель", sum(panel_counts.get(k, 0) for k in ("400A", "125A", "63A")),
+                    "шт", "E00000")
 
             ws.column_dimensions["A"].width = 40
             ws.column_dimensions["B"].width = 22
@@ -2821,7 +2929,7 @@ class MainWindow(QMainWindow):
         if reply == QMessageBox.StandardButton.Yes:
             to_remove = []
             for item in list(self.scene.items()):
-                if not isinstance(item, QGraphicsPixmapItem):
+                if item is not self.scene.background_item and item.parentItem() is None:
                     to_remove.append(item)
             if to_remove:
                 cmd = RemoveItemsCommand(self.scene, to_remove)
@@ -2859,6 +2967,7 @@ class MainWindow(QMainWindow):
             "event_place": self.event_place_edit.text(),
             "customer": self.customer_edit.text(),
             "element_scale": self.element_scale,
+            "numbering": CableLine.numbering,
             "image_path": self.image_path,
             "bg_rotation": self.scene._bg_rotation,
             "scale_px_per_m": self.scene.scale_px_per_m,
@@ -2879,7 +2988,7 @@ class MainWindow(QMainWindow):
                 pass
         for item in self.scene.items():
             if isinstance(item, (CableLine, PanelRect, PowerPoint, PantsItem,
-                                 TextAnnotation, ChannelItem, CalloutItem, EndCap)):
+                                 TextAnnotation, ChannelItem, CalloutItem, ImageItem, EndCap)):
                 data["items"].append(item.to_dict())
             elif isinstance(item, LegendItem):
                 data["legend_pos"] = {"x": item.pos().x(), "y": item.pos().y()}
@@ -2913,12 +3022,13 @@ class MainWindow(QMainWindow):
         selected = [
             it for it in self.scene.selectedItems()
             if isinstance(it, (CableLine, PanelRect, PantsItem, PowerPoint,
-                               TextAnnotation, ChannelItem, CalloutItem))
+                               TextAnnotation, ChannelItem, CalloutItem, ImageItem))
         ]
         if not selected:
             self.statusBar().showMessage("Нечего копировать")
             return
         self._clipboard = [it.to_dict() for it in selected]
+        QApplication.clipboard().setText("Cable Planner")  # иначе вставится старая картинка
         self.statusBar().showMessage(f"Скопировано: {len(self._clipboard)}")
 
     def cut_selected(self):
@@ -2926,14 +3036,45 @@ class MainWindow(QMainWindow):
         selected = [
             it for it in self.scene.selectedItems()
             if isinstance(it, (CableLine, PanelRect, PantsItem, PowerPoint,
-                               TextAnnotation, ChannelItem, CalloutItem, EndCap))
+                               TextAnnotation, ChannelItem, CalloutItem, ImageItem, EndCap))
         ]
         if selected:
             cmd = RemoveItemsCommand(self.scene, selected, "Вырезать")
             self.undo_stack.push(cmd)
             self.refresh_cable_list()
 
+    def paste_image(self) -> bool:
+        """Вставляет картинку из буфера обмена Windows (или скопированный файл)."""
+        clip = QApplication.clipboard()
+        images = []
+        mime = clip.mimeData()
+        if mime is not None and mime.hasUrls():
+            images = [QPixmap(u.toLocalFile()) for u in mime.urls() if u.isLocalFile()]
+        if not any(not p.isNull() for p in images) and not clip.image().isNull():
+            images = [QPixmap.fromImage(clip.image())]
+        images = [p for p in images if not p.isNull()]
+        if not images:
+            return False
+        view = self.view
+        area = view.mapToScene(view.viewport().rect()).boundingRect()
+        pos = view.cursor_scene_pos if view.viewport().underMouse() else area.center()
+        for pix in images:
+            item = ImageItem(pix)
+            item.setScale(min(1.0, area.width() * 0.4 / pix.width(),
+                              area.height() * 0.4 / pix.height()))
+            item.setPos(pos - QPointF(pix.width(), pix.height()) * item.scale() / 2)
+            self.scene.addItem(item)
+            view.item_added.emit(item)
+        self.statusBar().showMessage("Картинка вставлена. Размер — за правый нижний угол")
+        return True
+
+    def paste_image_menu(self):
+        if not self.paste_image():
+            self._msg_info("Буфер обмена", "В буфере обмена нет картинки")
+
     def paste_clipboard(self):
+        if self.paste_image():
+            return
         if not self._clipboard:
             self.statusBar().showMessage("Буфер пуст")
             return
@@ -2970,6 +3111,10 @@ class MainWindow(QMainWindow):
                 d["x"] = d.get("x", 0) + offset
                 d["y"] = d.get("y", 0) + offset
                 item = TextAnnotation.from_dict(d)
+            elif t == "image":
+                d["x"] += offset
+                d["y"] += offset
+                item = ImageItem.from_dict(d)
             elif t == "callout":
                 for k in ("x1", "y1", "x2", "y2"):
                     d[k] += offset
@@ -3043,6 +3188,7 @@ class MainWindow(QMainWindow):
                 k: n for k in TYPE_ORDER if k != "schuko"
             }
         self.scene.next_cable_number = data.get("next_cable_number", 1)
+        self.act_numbering.setChecked(bool(data.get("numbering", False)))
         self.event_place_edit.setText(data.get("event_place", ""))
         self.customer_edit.setText(data.get("customer", ""))
         if data.get("event_name"):
@@ -3076,6 +3222,8 @@ class MainWindow(QMainWindow):
                 self.scene.addItem(TextAnnotation.from_dict(d))
             elif t == "callout":
                 self.scene.addItem(CalloutItem.from_dict(d))
+            elif t == "image":
+                self.scene.addItem(ImageItem.from_dict(d))
         if "legend_pos" in data:
             self.scene.add_legend(QPointF(data["legend_pos"]["x"], data["legend_pos"]["y"]))
         self.fit_view()
@@ -3202,15 +3350,16 @@ def apply_dark_theme(app: QApplication):
         QMainWindow {{ background: qlineargradient(x1:0, y1:0, x2:1, y2:1,
             stop:0 #16233F, stop:0.45 #07070B, stop:1 #24143A); }}
         QLabel, QCheckBox {{ color: #FFFFFF; background: transparent; }}
-        QToolBar {{ background: {_glass(34, 12)}; spacing: 4px; padding: 5px 8px; margin: 4px 8px;
+        QToolBar {{ background: {_glass(34, 12)}; spacing: 1px; padding: 4px 4px; margin: 4px 4px;
             border: 1px solid rgba(255,255,255,42); border-top-color: rgba(255,255,255,100);
-            border-radius: 25px; }}
+            border-radius: 18px; }}
         QToolBar QFrame {{ background: transparent; border: none; }}
         QToolButton#bigT {{ font-size: 21px; font-weight: 900; padding: 2px 14px; min-height: 28px; }}
         QToolBar::separator {{ background: rgba(255,255,255,40); width: 1px; margin: 6px 4px; }}
         QPushButton, QToolBar QToolButton {{ background: {button}; color: #FFFFFF;
             border: 1px solid rgba(255,255,255,56); border-top-color: rgba(255,255,255,110);
             border-radius: 15px; padding: 7px 9px; min-height: 18px; }}
+        QToolBar QToolButton, QToolBar QPushButton {{ padding: 6px 4px; font-size: 12px; margin: 0px; }}
         QPushButton:hover, QToolBar QToolButton:hover {{ background: {hover}; }}
         QPushButton:pressed, QToolBar QToolButton:pressed {{ background: {_glass(30, 12)}; }}
         QToolBar QToolButton:checked, QPushButton:default {{ background: {accent};
