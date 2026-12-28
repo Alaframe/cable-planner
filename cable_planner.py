@@ -56,7 +56,7 @@ except ImportError:
         HAS_PYMUPDF = False
 
 # Версия приложения (отображается в заголовке окна)
-APP_VERSION = "1.6.0"  # Dark Pro + текст
+APP_VERSION = "1.6.1"  # Dark Pro + текст
 
 # Порог «концы рядом» (px) для объединения сегментов кабеля
 # Концы линий ближе этого порога (px) — одна линия; 5–7 px уже разные
@@ -1700,6 +1700,14 @@ class MainWindow(QMainWindow):
         act_legend.triggered.connect(self.add_legend)
         tb.addAction(act_legend)
 
+        act_panel = QAction("Панель", self)
+        act_panel.setToolTip("Показать / скрыть правый список")
+        act_panel.setCheckable(True)
+        act_panel.setChecked(True)
+        act_panel.triggered.connect(self.toggle_dock_panel)
+        self.act_panel = act_panel
+        tb.addAction(act_panel)
+
         act_list = QAction("Список", self)
         act_list.setToolTip("Список оборудования (Excel)")
         act_list.triggered.connect(self.build_equipment_list)
@@ -1896,12 +1904,92 @@ class MainWindow(QMainWindow):
                 self.scene.next_panel_numbers[ptype] = 1
 
     def _create_docks(self):
-        # Подсчёт убран — больше места для схемы.
-        # Скрытые виджеты нужны для внутренней логики списка/сметы.
+        """Правая панель: список и итог — можно свернуть/скрыть."""
+        self.dock_panel = QDockWidget("Подсчёт", self)
+        self.dock_panel.setObjectName("DockPodschet")
+        self.dock_panel.setAllowedAreas(
+            Qt.DockWidgetArea.LeftDockWidgetArea | Qt.DockWidgetArea.RightDockWidgetArea
+        )
+        self.dock_panel.setFeatures(
+            QDockWidget.DockWidgetFeature.DockWidgetClosable |
+            QDockWidget.DockWidgetFeature.DockWidgetMovable |
+            QDockWidget.DockWidgetFeature.DockWidgetFloatable
+        )
+
+        widget = QWidget()
+        widget.setStyleSheet(
+            "QWidget { background-color: #1C1C1E; color: #F5F5F7; }"
+            "QListWidget { background: #2C2C2E; border: 1px solid #3A3A3C;"
+            " border-radius: 10px; padding: 4px; color: #F5F5F7; }"
+            "QListWidget::item { padding: 6px 8px; border-radius: 6px; color: #F5F5F7; }"
+            "QListWidget::item:selected { background: #0A84FF; color: #FFFFFF; }"
+            "QLabel { color: #F5F5F7; }"
+        )
+        layout = QVBoxLayout(widget)
+        layout.setContentsMargins(10, 10, 10, 10)
+        layout.setSpacing(8)
+
         self.cable_list = QListWidget()
-        self.cable_list.hide()
-        self.summary_label = QLabel("")
-        self.summary_label.hide()
+        self.cable_list.setMinimumWidth(260)
+        layout.addWidget(self.cable_list, 1)
+
+        self.summary_label = QLabel("Итого: нет данных")
+        self.summary_label.setStyleSheet(
+            "font-weight: bold; font-size: 12px; color: #F5F5F7;"
+            "padding: 10px; background: #2C2C2E; border: 1px solid #3A3A3C;"
+            "border-radius: 12px;"
+        )
+        self.summary_label.setWordWrap(True)
+        layout.addWidget(self.summary_label)
+
+        btn_row = QHBoxLayout()
+        btn_refresh = QPushButton("Обновить")
+        btn_refresh.clicked.connect(self.refresh_cable_list)
+        btn_row.addWidget(btn_refresh)
+        btn_delete = QPushButton("Удалить")
+        btn_delete.clicked.connect(self.delete_selected_from_list)
+        btn_row.addWidget(btn_delete)
+        layout.addLayout(btn_row)
+
+        btn_list = QPushButton("Список Excel")
+        btn_list.clicked.connect(self.build_equipment_list)
+        layout.addWidget(btn_list)
+
+        btn_smeta = QPushButton("Смета")
+        btn_smeta.setStyleSheet(
+            "QPushButton { background: #FF7F50; color: #FFFFFF; font-weight: 700;"
+            " border: none; border-radius: 8px; padding: 8px; }"
+            "QPushButton:hover { background: #e86d40; }"
+        )
+        btn_smeta.clicked.connect(self.build_estimate)
+        layout.addWidget(btn_smeta)
+
+        hint = QLabel(
+            "Закрыть панель — крестик справа.\n"
+            "Вернуть: кнопка «Панель» вверху.\n"
+            "Пробел — ЩР | Ctrl+клик — перенос"
+        )
+        hint.setStyleSheet("color: #8E8E93; font-size: 11px; border: none; background: transparent;")
+        layout.addWidget(hint)
+
+        self.dock_panel.setWidget(widget)
+        self.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, self.dock_panel)
+        self.dock_panel.visibilityChanged.connect(self._on_dock_visibility)
+
+    def _on_dock_visibility(self, visible: bool):
+        if hasattr(self, "act_panel"):
+            self.act_panel.setChecked(visible)
+
+    def toggle_dock_panel(self):
+        """Показать / скрыть правую панель подсчёта."""
+        if self.dock_panel.isVisible():
+            self.dock_panel.hide()
+        else:
+            self.dock_panel.show()
+            self.dock_panel.raise_()
+            self.refresh_cable_list()
+        if hasattr(self, "act_panel"):
+            self.act_panel.setChecked(self.dock_panel.isVisible())
 
     def _create_statusbar(self):
         self.coord_label = QLabel("X: 0  Y: 0")
@@ -2437,7 +2525,7 @@ class MainWindow(QMainWindow):
 
         for kind, text, color, scene_item in path_rows:
             lw = QListWidgetItem(text)
-            lw.setForeground(QColor(0, 0, 0))
+            lw.setForeground(QColor(245, 245, 247))
             lw.setData(Qt.ItemDataRole.UserRole, scene_item)
             self.cable_list.addItem(lw)
 
@@ -2445,7 +2533,7 @@ class MainWindow(QMainWindow):
         if schuko_len > 0.05:
             m = round_meters(schuko_len)
             lw = QListWidgetItem(f"─ Шуко (всего): {m} м")
-            lw.setForeground(QColor(0, 0, 0))
+            lw.setForeground(QColor(245, 245, 247))
             lw.setData(Qt.ItemDataRole.UserRole, None)
             self.cable_list.addItem(lw)
 
@@ -2455,14 +2543,14 @@ class MainWindow(QMainWindow):
                 continue
             info = CABLE_TYPES.get(key, {})
             lw = QListWidgetItem(f"▲ Штаны {info.get('name', key)}: {cnt} шт")
-            lw.setForeground(QColor(0, 0, 0))
+            lw.setForeground(QColor(245, 245, 247))
             first = next((p for p in pants_items if p.panel_type == key), None)
             lw.setData(Qt.ItemDataRole.UserRole, first)
             self.cable_list.addItem(lw)
 
         for item, length in channel_items:
             lw = QListWidgetItem(f"▬ КК (канал): {round_meters(length)} м")
-            lw.setForeground(QColor(0, 0, 0))
+            lw.setForeground(QColor(245, 245, 247))
             lw.setData(Qt.ItemDataRole.UserRole, item)
             self.cable_list.addItem(lw)
 
