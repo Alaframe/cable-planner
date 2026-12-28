@@ -58,7 +58,7 @@ except ImportError:
         HAS_PYMUPDF = False
 
 # Версия приложения (отображается в заголовке окна)
-APP_VERSION = "2.1.0"
+APP_VERSION = "2.2.0"
 
 # Порог «концы рядом» (px) для объединения сегментов кабеля
 # Концы линий ближе этого порога (px) — одна линия; 5–7 px уже разные
@@ -502,6 +502,58 @@ class ChannelItem(QGraphicsRectItem):
         self.setZValue(8)
         self.setPen(QPen(QColor(60, 60, 60), 1))
         self.setBrush(QBrush(Qt.BrushStyle.NoBrush))
+        self.setAcceptHoverEvents(True)
+        self._edges = ""
+
+    def edges_at(self, pos: QPointF) -> str:
+        """Какие стороны под курсором: l, r, t, b (пусто — середина, двигаем целиком)."""
+        r = self.rect()
+        gx, gy = min(14.0, r.width() / 3), min(14.0, r.height() / 3)
+        return (("l" if pos.x() - r.left() < gx else "r" if r.right() - pos.x() < gx else "") +
+                ("t" if pos.y() - r.top() < gy else "b" if r.bottom() - pos.y() < gy else ""))
+
+    def hoverMoveEvent(self, event):
+        e = self.edges_at(event.pos())
+        if not e:
+            cursor = Qt.CursorShape.SizeAllCursor
+        elif e in ("l", "r"):
+            cursor = Qt.CursorShape.SizeHorCursor
+        elif e in ("t", "b"):
+            cursor = Qt.CursorShape.SizeVerCursor
+        else:
+            cursor = (Qt.CursorShape.SizeFDiagCursor if e in ("lt", "rb")
+                      else Qt.CursorShape.SizeBDiagCursor)
+        self.setCursor(cursor)
+
+    def mousePressEvent(self, event):
+        self._edges = self.edges_at(event.pos()) if event.button() == Qt.MouseButton.LeftButton else ""
+        if self._edges:
+            self.setSelected(True)
+        else:
+            super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if not self._edges:
+            super().mouseMoveEvent(event)
+            return
+        r, pos = QRectF(self.rect()), event.pos()
+        if "l" in self._edges:
+            r.setLeft(min(pos.x(), r.right() - 8))
+        if "r" in self._edges:
+            r.setRight(max(pos.x(), r.left() + 8))
+        if "t" in self._edges:
+            r.setTop(min(pos.y(), r.bottom() - 8))
+        if "b" in self._edges:
+            r.setBottom(max(pos.y(), r.top() + 8))
+        self.setRect(r)
+
+    def mouseReleaseEvent(self, event):
+        if not self._edges:
+            super().mouseReleaseEvent(event)
+        self._edges = ""
+        views = self.scene().views() if self.scene() else []
+        if views and views[0].mw() is not None:
+            views[0].mw().refresh_cable_list()   # пересчитать метраж
 
     def paint(self, painter, option, widget=None):
         r = self.rect()
@@ -761,11 +813,11 @@ class ImageItem(QGraphicsPixmapItem):
 
 
 class TileDrag(QObject):
-    """Перетаскивание кнопок-плиток мышью. move(кнопка, глобальная_точка) переставляет."""
-    def __init__(self, move, done, parent=None):
+    """Перетаскивание плиток: за курсором едет копия, перестановка — при отпускании."""
+    def __init__(self, drop, parent=None):
         super().__init__(parent)
-        self.move, self.done = move, done
-        self.start, self.dragging = None, False
+        self.drop = drop
+        self.start, self.dragging, self.ghost = None, False, None
 
     def eventFilter(self, obj, event):
         t = event.type()
@@ -774,20 +826,27 @@ class TileDrag(QObject):
             self.pressed_at = time.monotonic()
         elif t == QEvent.Type.MouseMove and self.start is not None:
             pos = event.globalPosition().toPoint()
-            if self.dragging or (pos - self.start).manhattanLength() > QApplication.startDragDistance():
-                if not self.dragging:
-                    self.dragging = True
-                    obj.setDown(False)
-                    obj.setCursor(Qt.CursorShape.ClosedHandCursor)
-                self.move(obj, pos)
+            if not self.dragging and (pos - self.start).manhattanLength() > QApplication.startDragDistance():
+                self.dragging = True
+                self.ghost = QLabel(obj.window())
+                self.ghost.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+                self.ghost.setPixmap(obj.grab())
+                self.ghost.adjustSize()
+                obj.setDown(False)
+                self.ghost.show()
+                self.ghost.raise_()
+            if self.dragging:
+                self.ghost.move(obj.window().mapFromGlobal(pos) - self.ghost.rect().center())
                 return True
         elif t == QEvent.Type.MouseButtonRelease and self.start is not None:
             self.start = None
             if self.dragging:
                 self.dragging = False
                 obj.setDown(False)
-                obj.unsetCursor()
-                self.done()
+                self.ghost.deleteLater()
+                self.ghost = None
+                pos = event.globalPosition().toPoint()
+                QTimer.singleShot(0, lambda: self.drop(obj, pos))
                 return True   # перетаскивание — не клик
             menu = getattr(obj, "hold_menu", None)
             if menu is not None and time.monotonic() - self.pressed_at >= 0.45:
@@ -1249,6 +1308,12 @@ class PlannerView(QGraphicsView):
             super().mousePressEvent(event)
             return
 
+        if tool == "channel":
+            under = self.scene().itemAt(scene_pos, self.transform())
+            if isinstance(under, ChannelItem) and under.edges_at(under.mapFromScene(scene_pos)):
+                super().mousePressEvent(event)
+                return
+
         self.drawing = True
         self.start_point = scene_pos
         sc = self.scene()
@@ -1321,12 +1386,14 @@ class PlannerView(QGraphicsView):
             line.setP2(scene_pos)
             self.temp_item.setLine(line)
         elif isinstance(self.temp_item, ChannelItem):
-            start = self.start_point
-            x1 = min(start.x(), scene_pos.x())
-            y1 = min(start.y(), scene_pos.y())
-            x2 = max(start.x(), scene_pos.x())
-            y2 = max(start.y(), scene_pos.y())
-            self.temp_item.setRect(x1, y1, max(x2 - x1, 3), max(y2 - y1, 3))
+            rect = QRectF(self.start_point, scene_pos).normalized()
+            if rect.width() >= rect.height() and rect.height() < 12:
+                rect.setTop(self.start_point.y() - 6)
+                rect.setHeight(12)
+            elif rect.width() < 12:
+                rect.setLeft(self.start_point.x() - 6)
+                rect.setWidth(12)
+            self.temp_item.setRect(rect)
 
     def mouseReleaseEvent(self, event):
         if event.button() == Qt.MouseButton.MiddleButton:
@@ -1361,7 +1428,7 @@ class PlannerView(QGraphicsView):
                     self.item_added.emit(self.temp_item)
             elif isinstance(self.temp_item, ChannelItem):
                 r = self.temp_item.rect()
-                if r.width() < 4 and r.height() < 4:
+                if max(r.width(), r.height()) <= 12:   # просто клик
                     self.scene().removeItem(self.temp_item)
                 else:
                     self.item_added.emit(self.temp_item)
@@ -2105,54 +2172,73 @@ class MainWindow(QMainWindow):
         for a, name in names.items():
             a.setObjectName(name)
 
-        def move_tool(button, pos):
-            target = tb.actionAt(tb.mapFromGlobal(pos))
-            source = next(a for a in tb.actions() if tb.widgetForAction(a) is button)
-            if target is None or target is source or target.isSeparator():
-                return
-            order = tb.actions()
-            after = order.index(source) < order.index(target)
-            tb.removeAction(source)
-            order = tb.actions()
-            i = order.index(target) + (1 if after else 0)
-            tb.insertAction(order[i] if i < len(order) else None, source)
+        def tools():
+            return ["|" if a.isSeparator() else a.objectName() for a in tb.actions()]
 
-        def move_chip(button, pos):
-            x = button.parentWidget().mapFromGlobal(pos).x()
-            for other in self.type_chips.values():
-                if other is not button and other.x() <= x <= other.x() + other.width():
-                    row.insertWidget(row.indexOf(other), button)
-                    row.activate()
-                    return
+        def chips():
+            return sorted(self.type_chips, key=lambda k: row.indexOf(self.type_chips[k]))
 
         def save():
-            self._settings.setValue("tools", [a.objectName() for a in tb.actions()
-                                              if not a.isSeparator()])
-            self._settings.setValue("chips", sorted(
-                self.type_chips, key=lambda k: row.indexOf(self.type_chips[k])))
+            self._settings.setValue("tools2", tools())
+            self._settings.setValue("chips", chips())
 
-        # восстановить сохранённый порядок
-        by_name = {a.objectName(): a for a in tb.actions() if not a.isSeparator()}
-        saved = [n for n in (self._settings.value("tools") or []) if n in by_name]
-        if len(saved) == len(by_name):
-            slots = [i for i, a in enumerate(tb.actions()) if not a.isSeparator()]
-            layout = tb.actions()
-            for i, n in zip(slots, saved):
-                layout[i] = by_name[n]
+        def arrange(order):
+            pool = {}
+            for a in tb.actions():
+                pool.setdefault("|" if a.isSeparator() else a.objectName(), []).append(a)
             for a in tb.actions():
                 tb.removeAction(a)
-            for a in layout:
-                tb.addAction(a)
+            for name in order:
+                tb.addAction(pool[name].pop(0))
+            hook()
+
+        def hook():
+            # после перестановки Qt создаёт кнопки заново — вернуть перетаскивание и стиль «Т»
+            for a in tb.actions():
+                w = tb.widgetForAction(a)
+                if isinstance(w, QAbstractButton):
+                    w.installEventFilter(self._tool_drag)
+                    if a is self.tool_actions["text"]:
+                        w.setObjectName("bigT")
+                        w.style().unpolish(w)
+                        w.style().polish(w)
+
+        def drop_tool(button, pos):
+            source = next(a for a in tb.actions() if tb.widgetForAction(a) is button)
+            x = tb.mapFromGlobal(pos).x()
+            before = None          # правее всех — в самый конец
+            for a in tb.actions():
+                w = tb.widgetForAction(a)
+                if a is source or a.isSeparator() or w is None or not w.isVisible():
+                    continue
+                if x < w.geometry().center().x():
+                    before = a
+                    break
+            tb.removeAction(source)
+            tb.insertAction(before, source)
+            hook()
+            save()
+
+        def drop_chip(button, pos):
+            x = button.parentWidget().mapFromGlobal(pos).x()
+            others = [self.type_chips[k] for k in chips() if self.type_chips[k] is not button]
+            index = sum(1 for o in others if o.geometry().center().x() < x)
+            row.removeWidget(button)
+            row.insertWidget(1 + index, button)   # 0 — подпись «Тип»
+            save()
+
+        self._tool_drag = TileDrag(drop_tool, self)
+        self._chip_drag = TileDrag(drop_chip, self)
+
+        # восстановить сохранённый порядок
+        saved = list(self._settings.value("tools2") or [])
+        if sorted(saved) == sorted(tools()):
+            arrange(saved)
         for i, key in enumerate(self._settings.value("chips") or []):
             if key in self.type_chips:
                 row.insertWidget(1 + i, self.type_chips[key])
 
-        self._tool_drag = TileDrag(move_tool, save, self)
-        self._chip_drag = TileDrag(move_chip, save, self)
-        for a in tb.actions():
-            w = tb.widgetForAction(a)
-            if isinstance(w, QAbstractButton):
-                w.installEventFilter(self._tool_drag)
+        hook()
         for chip in self.type_chips.values():
             chip.installEventFilter(self._chip_drag)
 
