@@ -18,11 +18,11 @@ if errorlevel 1 (
     set PY=python
 )
 
-%PY% -c "import PySide6" 2>nul
+%PY% -c "import PySide6, openpyxl" 2>nul
 if errorlevel 1 (
     echo Устанавливаю зависимости (PySide6)...
     %PY% -m pip install --upgrade pip
-    %PY% -m pip install PySide6 pymupdf Pillow
+    %PY% -m pip install -r requirements.txt
 )
 
 echo Запуск...

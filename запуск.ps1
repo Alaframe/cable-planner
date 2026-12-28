@@ -27,12 +27,12 @@ if (-not $python) {
 }
 
 $need = $false
-try { & $python -c "import PySide6" 2>$null; if ($LASTEXITCODE -ne 0) { $need = $true } } catch { $need = $true }
+try { & $python -c "import PySide6, openpyxl" 2>$null; if ($LASTEXITCODE -ne 0) { $need = $true } } catch { $need = $true }
 
 if ($need) {
     Write-Host "Устанавливаю PySide6, pymupdf, Pillow..." -ForegroundColor Yellow
     & $python -m pip install --upgrade pip
-    & $python -m pip install PySide6 pymupdf Pillow
+    & $python -m pip install -r requirements.txt
     if ($LASTEXITCODE -ne 0) {
         Write-Host "Ошибка установки." -ForegroundColor Red
         Read-Host "Enter"
