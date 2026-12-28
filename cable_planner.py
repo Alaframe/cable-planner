@@ -56,7 +56,7 @@ except ImportError:
         HAS_PYMUPDF = False
 
 # Версия приложения (отображается в заголовке окна)
-APP_VERSION = "1.6.1"  # Dark Pro + текст
+APP_VERSION = "1.5.2"
 
 # Порог «концы рядом» (px) для объединения сегментов кабеля
 # Концы линий ближе этого порога (px) — одна линия; 5–7 px уже разные
@@ -898,7 +898,7 @@ class PlannerView(QGraphicsView):
         self.setDragMode(QGraphicsView.DragMode.RubberBandDrag)
         self.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorUnderMouse)
         self.setResizeAnchor(QGraphicsView.ViewportAnchor.AnchorUnderMouse)
-        self.setBackgroundBrush(QBrush(QColor(18, 18, 20)))  # Dark Pro холст
+        self.setBackgroundBrush(QBrush(QColor(245, 245, 247)))
         self.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.customContextMenuRequested.connect(self._show_tool_menu)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
@@ -929,30 +929,30 @@ class PlannerView(QGraphicsView):
         menu = QMenu(self)
         menu.setStyleSheet("""
             QMenu {
-                background: #2C2C2E;
-                color: #F5F5F7;
-                border: 1px solid #3A3A3C;
+                background: #FFFFFF;
+                color: #000000;
+                border: 1px solid #E5E5EA;
                 border-radius: 10px;
                 padding: 6px;
             }
             QMenu::item {
                 padding: 8px 24px;
                 border-radius: 6px;
-                color: #F5F5F7;
+                color: #000000;
             }
             QMenu::item:selected {
-                background: #0A84FF;
-                color: #FFFFFF;
+                background: #E8F0FE;
+                color: #000000;
             }
         """)
         tools = [
-            ("select", "Выбор"),
-            ("cable", "Кабель"),
-            ("panel", "ЩР"),
-            ("pants", "Штаны"),
-            ("channel", "КК"),
-            ("power", "Питание"),
-            ("text", "Текст"),
+            ("select", "↖ Выбор"),
+            ("cable", "─ Кабель"),
+            ("panel", "■ ЩР"),
+            ("pants", "▲ Штаны"),
+            ("channel", "▬ КК"),
+            ("power", "⚡ Питание"),
+            ("text", "T Текст"),
         ]
         for key, label in tools:
             act = menu.addAction(label)
@@ -964,17 +964,17 @@ class PlannerView(QGraphicsView):
         menu.addSeparator()
         if parent is not None:
             if hasattr(parent, "start_scale_calibration"):
-                menu.addAction("Масштаб", parent.start_scale_calibration)
+                menu.addAction("📏 Масштаб", parent.start_scale_calibration)
             if hasattr(parent, "add_legend"):
-                menu.addAction("Легенда", parent.add_legend)
+                menu.addAction("📋 Легенда", parent.add_legend)
             if hasattr(parent, "fit_view"):
-                menu.addAction("По размеру", parent.fit_view)
+                menu.addAction("🔍 По размеру", parent.fit_view)
             if hasattr(parent, "rotate_background"):
-                menu.addAction("Поворот 90", parent.rotate_background)
+                menu.addAction("↻ Поворот 90°", parent.rotate_background)
             if hasattr(parent, "remove_background"):
-                menu.addAction("Удалить фон", parent.remove_background)
+                menu.addAction("🗑 Удалить фон", parent.remove_background)
             if hasattr(parent, "restore_background"):
-                menu.addAction("Вернуть фон", parent.restore_background)
+                menu.addAction("↩ Вернуть фон", parent.restore_background)
             if hasattr(parent, "_undo"):
                 menu.addAction("↩ Отмена (Ctrl+Z)", parent._undo)
 
@@ -1281,11 +1281,11 @@ class TypeChip(QPushButton):
                 margin: 2px;
             }}
             QPushButton:checked {{
-                border: 2.5px solid #0A84FF;
+                border: 2.5px solid #007AFF;
                 background-color: {color.name()};
             }}
             QPushButton:hover {{
-                border: 1.5px solid rgba(255,255,255,0.35);
+                border: 1.5px solid rgba(0,0,0,0.28);
             }}
             QPushButton:pressed {{
                 opacity: 0.85;
@@ -1364,13 +1364,10 @@ class MainWindow(QMainWindow):
         # ── Шапка: название и дата ──
         header = QFrame()
         header.setStyleSheet(
-            "QFrame { background: #2C2C2E; border-bottom: 1px solid #3A3A3C; }"
-            "QLineEdit { border: 1px solid #3A3A3C; border-radius: 8px; padding: 6px 10px;"
-            " background: #1C1C1E; color: #F5F5F7; font-size: 13px; }"
-            "QLabel { color: #8E8E93; font-weight: 600; border: none; background: transparent; }"
-            "QCheckBox { color: #F5F5F7; border: none; background: transparent; }"
-            "QDoubleSpinBox { background: #1C1C1E; color: #F5F5F7; border: 1px solid #3A3A3C;"
-            " border-radius: 8px; padding: 4px; }"
+            "QFrame { background: #FFFFFF; border-bottom: 1px solid #E5E5EA; }"
+            "QLineEdit { border: 1px solid #E5E5EA; border-radius: 8px; padding: 6px 10px;"
+            " background: #F7F7F8; color: #000; font-size: 13px; }"
+            "QLabel { color: #8E8E93; font-weight: 600; border: none; }"
         )
         hrow = QHBoxLayout(header)
         hrow.setContentsMargins(12, 8, 12, 8)
@@ -1402,14 +1399,14 @@ class MainWindow(QMainWindow):
         btn_scale_minus.clicked.connect(lambda: self.change_element_scale(0.9))
         hrow.addWidget(btn_scale_minus)
         self.scale_el_label = QLabel("100%")
-        self.scale_el_label.setStyleSheet("color: #F5F5F7; font-weight: 600; min-width: 40px; border: none;")
+        self.scale_el_label.setStyleSheet("color: #000; font-weight: 600; min-width: 40px;")
         hrow.addWidget(self.scale_el_label)
         btn_scale_plus = QPushButton("+")
         btn_scale_plus.setFixedWidth(32)
         btn_scale_plus.clicked.connect(lambda: self.change_element_scale(1.1))
         hrow.addWidget(btn_scale_plus)
         self.pass_through_cb = QCheckBox("Проходной ЩР")
-        self.pass_through_cb.setStyleSheet("color: #F5F5F7; border: none; background: transparent;")
+        self.pass_through_cb.setStyleSheet("color: #000; border: none;")
         self.pass_through_cb.setToolTip("Новые щиты — проходные (заливка + «П»)")
         hrow.addWidget(self.pass_through_cb)
         central_layout.addWidget(header)
@@ -1462,9 +1459,9 @@ class MainWindow(QMainWindow):
         box.setWindowTitle("Выход")
         box.setText("Сохранить проект перед выходом?")
         box.setStyleSheet(
-            "QMessageBox { background: #2C2C2E; }"
-            "QLabel { color: #F5F5F7; background: transparent; }"
-            "QPushButton { background: #3A3A3C; color: #F5F5F7; border: 1px solid #48484A;"
+            "QMessageBox { background: #FFFFFF; }"
+            "QLabel { color: #000000; background: #FFFFFF; }"
+            "QPushButton { background: #FFFFFF; color: #000000; border: 1px solid #CCCCCC;"
             " padding: 6px 14px; border-radius: 6px; min-width: 80px; }"
         )
         btn_yes = box.addButton("Сохранить", QMessageBox.ButtonRole.YesRole)
@@ -1497,135 +1494,97 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(f"Автосохранение не удалось: {e}", 5000)
 
     def _apply_ios_style(self):
-        """Dark Pro — тёмная тема."""
         self.setStyleSheet("""
             QMainWindow {
-                background-color: #1C1C1E;
-                color: #F5F5F7;
+                background-color: #F2F2F7;
+                color: #000000;
             }
             QToolBar {
-                background-color: #2C2C2E;
+                background-color: #FFFFFF;
                 border: none;
-                border-bottom: 1px solid #3A3A3C;
+                border-bottom: 1px solid #E5E5EA;
                 spacing: 6px;
                 padding: 6px 10px;
-                color: #F5F5F7;
+                color: #000000;
             }
             QToolBar QToolButton {
-                background-color: #3A3A3C;
-                color: #F5F5F7;
-                border: 1px solid #48484A;
-                border-radius: 8px;
+                background-color: #F2F2F7;
+                color: #000000;
+                border: 1px solid #E5E5EA;
+                border-radius: 10px;
                 padding: 6px 10px;
                 margin: 1px;
                 font-size: 12px;
-                font-family: "Segoe UI", Arial, sans-serif;
+                font-family: -apple-system, "SF Pro Text", "Segoe UI", Arial, sans-serif;
             }
             QToolBar QToolButton:hover {
-                background-color: #48484A;
-                color: #FFFFFF;
+                background-color: #E5E5EA;
+                color: #000000;
             }
             QToolBar QToolButton:checked {
-                background-color: #0A84FF;
+                background-color: #007AFF;
                 color: #FFFFFF;
-                border-color: #0A84FF;
+                border-color: #007AFF;
+            }
+            QDockWidget {
+                titlebar-close-icon: none;
+                font-weight: 600;
+                color: #000000;
+            }
+            QDockWidget::title {
+                background: #F8F8F8;
+                padding: 8px;
+                border-bottom: 1px solid #E5E5EA;
+                color: #000000;
             }
             QStatusBar {
-                background: #2C2C2E;
-                border-top: 1px solid #3A3A3C;
-                color: #F5F5F7;
+                background: #FFFFFF;
+                border-top: 1px solid #E5E5EA;
+                color: #000000;
+            }
+            QListWidget {
+                background: #FFFFFF;
+                border: 1px solid #E5E5EA;
+                border-radius: 10px;
+                padding: 4px;
+                font-size: 12px;
+                color: #000000;
+            }
+            QListWidget::item {
+                padding: 6px 8px;
+                border-radius: 6px;
+                color: #000000;
+            }
+            QListWidget::item:selected {
+                background: #E8F0FE;
+                color: #000000;
             }
             QPushButton {
-                background-color: #3A3A3C;
-                color: #F5F5F7;
-                border: 1px solid #48484A;
-                border-radius: 8px;
+                background-color: #F2F2F7;
+                color: #000000;
+                border: 1px solid #E5E5EA;
+                border-radius: 10px;
                 padding: 8px 14px;
                 font-size: 12px;
                 font-weight: 500;
             }
             QPushButton:hover {
-                background-color: #48484A;
-                color: #FFFFFF;
+                background-color: #E5E5EA;
+                color: #000000;
             }
             QPushButton:pressed {
-                background-color: #0A84FF;
-                color: #FFFFFF;
+                background-color: #D1D1D6;
             }
-            QPushButton::menu-indicator { width: 12px; }
             QLabel {
-                font-family: "Segoe UI", Arial, sans-serif;
-                color: #F5F5F7;
+                font-family: -apple-system, "SF Pro Text", "Segoe UI", Arial, sans-serif;
+                color: #000000;
             }
-            QDoubleSpinBox, QSpinBox, QComboBox, QLineEdit {
-                border: 1px solid #3A3A3C;
+            QDoubleSpinBox {
+                border: 1px solid #E5E5EA;
                 border-radius: 8px;
                 padding: 4px 6px;
-                background: #1C1C1E;
-                color: #F5F5F7;
-                selection-background-color: #0A84FF;
-            }
-            QComboBox::drop-down { border: none; width: 20px; }
-            QComboBox QAbstractItemView {
-                background: #2C2C2E;
-                color: #F5F5F7;
-                selection-background-color: #0A84FF;
-                border: 1px solid #3A3A3C;
-            }
-            QMenu {
-                background: #2C2C2E;
-                color: #F5F5F7;
-                border: 1px solid #3A3A3C;
-                border-radius: 8px;
-                padding: 4px;
-            }
-            QMenu::item {
-                padding: 8px 24px;
-                border-radius: 6px;
-                color: #F5F5F7;
-            }
-            QMenu::item:selected {
-                background: #0A84FF;
-                color: #FFFFFF;
-            }
-            QMenu::separator {
-                height: 1px;
-                background: #3A3A3C;
-                margin: 4px 8px;
-            }
-            QCheckBox {
-                color: #F5F5F7;
-                spacing: 6px;
-            }
-            QCheckBox::indicator {
-                width: 16px; height: 16px;
-                border: 1px solid #48484A;
-                border-radius: 4px;
-                background: #1C1C1E;
-            }
-            QCheckBox::indicator:checked {
-                background: #0A84FF;
-                border-color: #0A84FF;
-            }
-            QMessageBox {
-                background: #2C2C2E;
-            }
-            QMessageBox QLabel {
-                color: #F5F5F7;
-                background: transparent;
-            }
-            QDialog {
-                background: #2C2C2E;
-                color: #F5F5F7;
-            }
-            QScrollBar:vertical {
-                background: #1C1C1E; width: 10px; margin: 0;
-            }
-            QScrollBar::handle:vertical {
-                background: #48484A; border-radius: 5px; min-height: 24px;
-            }
-            QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {
-                height: 0;
+                background: #FFFFFF;
+                color: #000000;
             }
         """)
 
@@ -1636,21 +1595,21 @@ class MainWindow(QMainWindow):
         self.addToolBar(tb)
 
         # ── Файл: открыть / сохранить как / фон ──
-        file_btn = QPushButton("Файл")
+        file_btn = QPushButton("📁 Файл")
         file_btn.setToolTip("Открыть, сохранить, фон, экспорт")
         file_menu = QMenu(file_btn)
-        file_menu.addAction("Открыть план (картинка / PDF)", self.open_image)
-        file_menu.addAction("Открыть проект (.cableproj)", self.load_project)
+        file_menu.addAction("📂 Открыть план (картинка / PDF)", self.open_image)
+        file_menu.addAction("📂 Открыть проект (.cableproj)", self.load_project)
         file_menu.addSeparator()
-        save_as = file_menu.addMenu("Сохранить как")
+        save_as = file_menu.addMenu("💾 Сохранить как")
         save_as.addAction("Как проект (.cableproj)", self.save_project)
         save_as.addAction("Как картинку (PNG)", self.export_png)
         save_as.addAction("Как PDF", self.export_pdf)
-        file_menu.addAction("Сохранить проект", self.save_project)
+        file_menu.addAction("💾 Сохранить проект", self.save_project)
         file_menu.addSeparator()
-        bg_menu = file_menu.addMenu("Фон")
+        bg_menu = file_menu.addMenu("🖼 Фон")
         bg_menu.addAction("Загрузить", self.open_image)
-        bg_menu.addAction("Повернуть 90", self.rotate_background)
+        bg_menu.addAction("Повернуть 90°", self.rotate_background)
         bg_menu.addAction("Масштаб (калибровка)", self.start_scale_calibration)
         bg_menu.addSeparator()
         bg_menu.addAction("Удалить", self.remove_background)
@@ -1662,13 +1621,13 @@ class MainWindow(QMainWindow):
         self.tool_group = QActionGroup(self)
 
         tools = [
-            ("select", "Выбор", "Выбор и перемещение"),
-            ("cable", "Кабель", "Рисовать кабель"),
-            ("panel", "ЩР", "Щит (с номером по цвету)"),
-            ("pants", "Штаны", "Штаны — треугольник (разветвление)"),
-            ("channel", "КК", "Кабельный канал"),
-            ("power", "Питание", "Точка питания (только на схеме)"),
-            ("text", "Текст", "Добавить текст (Times New Roman)"),
+            ("select", "↖ Выбор", "Выбор и перемещение"),
+            ("cable", "─ Кабель", "Рисовать кабель"),
+            ("panel", "■ ЩР", "Щит (с номером по цвету)"),
+            ("pants", "▲ Штаны", "Штаны — треугольник (разветвление)"),
+            ("channel", "▬ КК", "Кабельный канал"),
+            ("power", "⚡ Питание", "Точка питания (только на схеме)"),
+            ("text", "T Текст", "Добавить текст (Times New Roman)"),
         ]
         self.tool_actions = {}
         for key, label, tip in tools:
@@ -1682,6 +1641,7 @@ class MainWindow(QMainWindow):
         self.tool_actions["select"].setChecked(True)
         self.act_select = self.tool_actions["select"]
 
+        # тип КК: уличный (по умолчанию) / офисный
         tb.addWidget(QLabel(" КК:"))
         self.kk_kind_combo = QComboBox()
         self.kk_kind_combo.addItem("Уличный", "outdoor")
@@ -1691,12 +1651,12 @@ class MainWindow(QMainWindow):
         tb.addWidget(self.kk_kind_combo)
 
         tb.addSeparator()
-        act_scale = QAction("Масштаб", self)
+        act_scale = QAction("📏 Масштаб", self)
         act_scale.setToolTip("Калибровка: две точки + длина в метрах")
         act_scale.triggered.connect(self.start_scale_calibration)
         tb.addAction(act_scale)
 
-        act_legend = QAction("Легенда", self)
+        act_legend = QAction("📋 Легенда", self)
         act_legend.triggered.connect(self.add_legend)
         tb.addAction(act_legend)
 
@@ -1708,41 +1668,41 @@ class MainWindow(QMainWindow):
         self.act_panel = act_panel
         tb.addAction(act_panel)
 
-        act_list = QAction("Список", self)
+        act_list = QAction("📋 Список", self)
         act_list.setToolTip("Список оборудования (Excel)")
         act_list.triggered.connect(self.build_equipment_list)
         tb.addAction(act_list)
 
-        act_smeta = QAction("Смета", self)
+        act_smeta = QAction("🧾 Смета", self)
         act_smeta.setToolTip("Смета Excel по шаблону")
         act_smeta.triggered.connect(self.build_estimate)
         tb.addAction(act_smeta)
 
-        act_clear = QAction("Очистить", self)
+        act_clear = QAction("🗑 Очистить", self)
         act_clear.triggered.connect(self.clear_all)
         tb.addAction(act_clear)
 
-        act_fit = QAction("По размеру", self)
+        act_fit = QAction("🔍 По размеру", self)
         act_fit.triggered.connect(self.fit_view)
         tb.addAction(act_fit)
 
-        act_zoom_in = QAction("+", self)
+        act_zoom_in = QAction("＋", self)
         act_zoom_in.setToolTip("Увеличить")
         act_zoom_in.triggered.connect(lambda: self.view.scale(1.25, 1.25))
         tb.addAction(act_zoom_in)
 
-        act_zoom_out = QAction("-", self)
+        act_zoom_out = QAction("－", self)
         act_zoom_out.setToolTip("Уменьшить")
         act_zoom_out.triggered.connect(lambda: self.view.scale(0.8, 0.8))
         tb.addAction(act_zoom_out)
 
-        act_undo = QAction("Отмена", self)
+        act_undo = QAction("↩ Отмена", self)
         act_undo.setToolTip("Ctrl+Z")
         act_undo.triggered.connect(self._undo)
         tb.addAction(act_undo)
 
     def _create_type_bar(self):
-        """Панель цветных плашек (Dark Pro)"""
+        """Панель цветных плашек в рамках (iOS)"""
         bar = QToolBar("Тип кабеля / ЩР")
         bar.setMovable(False)
         self.addToolBar(Qt.ToolBarArea.TopToolBarArea, bar)
@@ -1750,9 +1710,9 @@ class MainWindow(QMainWindow):
         frame = QFrame()
         frame.setStyleSheet("""
             QFrame {
-                background-color: #1C1C1E;
-                border: 1px solid #3A3A3C;
-                border-radius: 12px;
+                background-color: #FFFFFF;
+                border: 1px solid #E5E5EA;
+                border-radius: 14px;
                 padding: 4px 6px;
             }
         """)
@@ -1760,8 +1720,8 @@ class MainWindow(QMainWindow):
         row.setContentsMargins(8, 4, 8, 4)
         row.setSpacing(6)
 
-        lbl = QLabel("Тип (1-6)")
-        lbl.setStyleSheet("border: none; color: #8E8E93; font-size: 12px; font-weight: 600; background: transparent;")
+        lbl = QLabel("Тип (1–6)")
+        lbl.setStyleSheet("border: none; color: #8E8E93; font-size: 12px; font-weight: 600;")
         row.addWidget(lbl)
 
         self.chip_group = QButtonGroup(self)
@@ -1904,9 +1864,8 @@ class MainWindow(QMainWindow):
                 self.scene.next_panel_numbers[ptype] = 1
 
     def _create_docks(self):
-        """Правая панель: список и итог — можно свернуть/скрыть."""
+        """Правая панель подсчёта — можно закрыть крестиком и вернуть кнопкой Панель."""
         self.dock_panel = QDockWidget("Подсчёт", self)
-        self.dock_panel.setObjectName("DockPodschet")
         self.dock_panel.setAllowedAreas(
             Qt.DockWidgetArea.LeftDockWidgetArea | Qt.DockWidgetArea.RightDockWidgetArea
         )
@@ -1915,16 +1874,8 @@ class MainWindow(QMainWindow):
             QDockWidget.DockWidgetFeature.DockWidgetMovable |
             QDockWidget.DockWidgetFeature.DockWidgetFloatable
         )
-
         widget = QWidget()
-        widget.setStyleSheet(
-            "QWidget { background-color: #1C1C1E; color: #F5F5F7; }"
-            "QListWidget { background: #2C2C2E; border: 1px solid #3A3A3C;"
-            " border-radius: 10px; padding: 4px; color: #F5F5F7; }"
-            "QListWidget::item { padding: 6px 8px; border-radius: 6px; color: #F5F5F7; }"
-            "QListWidget::item:selected { background: #0A84FF; color: #FFFFFF; }"
-            "QLabel { color: #F5F5F7; }"
-        )
+        widget.setStyleSheet("background-color: #F7F7F8;")
         layout = QVBoxLayout(widget)
         layout.setContentsMargins(10, 10, 10, 10)
         layout.setSpacing(8)
@@ -1935,8 +1886,8 @@ class MainWindow(QMainWindow):
 
         self.summary_label = QLabel("Итого: нет данных")
         self.summary_label.setStyleSheet(
-            "font-weight: bold; font-size: 12px; color: #F5F5F7;"
-            "padding: 10px; background: #2C2C2E; border: 1px solid #3A3A3C;"
+            "font-weight: bold; font-size: 12px; color: #000000;"
+            "padding: 10px; background: #FFFFFF; border: 1px solid #E5E5EA;"
             "border-radius: 12px;"
         )
         self.summary_label.setWordWrap(True)
@@ -1951,22 +1902,22 @@ class MainWindow(QMainWindow):
         btn_row.addWidget(btn_delete)
         layout.addLayout(btn_row)
 
-        btn_list = QPushButton("Список Excel")
+        btn_list = QPushButton("Составить список")
         btn_list.clicked.connect(self.build_equipment_list)
         layout.addWidget(btn_list)
 
         btn_smeta = QPushButton("Смета")
         btn_smeta.setStyleSheet(
-            "QPushButton { background: #FF7F50; color: #FFFFFF; font-weight: 700;"
-            " border: none; border-radius: 8px; padding: 8px; }"
+            "QPushButton { background: #FF7F50; color: white; font-weight: 700;"
+            " border-radius: 10px; padding: 10px; }"
             "QPushButton:hover { background: #e86d40; }"
         )
         btn_smeta.clicked.connect(self.build_estimate)
         layout.addWidget(btn_smeta)
 
         hint = QLabel(
-            "Закрыть панель — крестик справа.\n"
-            "Вернуть: кнопка «Панель» вверху.\n"
+            "Крестик — скрыть панель\n"
+            "Кнопка «Панель» — показать снова\n"
             "Пробел — ЩР | Ctrl+клик — перенос"
         )
         hint.setStyleSheet("color: #8E8E93; font-size: 11px; border: none; background: transparent;")
@@ -1981,7 +1932,6 @@ class MainWindow(QMainWindow):
             self.act_panel.setChecked(visible)
 
     def toggle_dock_panel(self):
-        """Показать / скрыть правую панель подсчёта."""
         if self.dock_panel.isVisible():
             self.dock_panel.hide()
         else:
@@ -2058,14 +2008,8 @@ class MainWindow(QMainWindow):
         box = QMessageBox(self)
         box.setWindowTitle("Очистить")
         box.setText("Удалить все элементы со схемы?")
-        box.setStyleSheet(
-            "QMessageBox { background: #2C2C2E; }"
-            "QLabel { color: #F5F5F7; background: transparent; }"
-            "QPushButton { background: #3A3A3C; color: #F5F5F7; border: 1px solid #48484A;"
-            " padding: 6px 14px; border-radius: 6px; min-width: 80px; }"
-        )
         btn_yes = box.addButton("Очистить", QMessageBox.ButtonRole.YesRole)
-        btn_no = box.addButton("Отмена", QMessageBox.ButtonRole.RejectRole)
+        box.addButton("Отмена", QMessageBox.ButtonRole.RejectRole)
         box.exec()
         if box.clickedButton() is not btn_yes:
             return
@@ -2525,7 +2469,7 @@ class MainWindow(QMainWindow):
 
         for kind, text, color, scene_item in path_rows:
             lw = QListWidgetItem(text)
-            lw.setForeground(QColor(245, 245, 247))
+            lw.setForeground(QColor(0, 0, 0))
             lw.setData(Qt.ItemDataRole.UserRole, scene_item)
             self.cable_list.addItem(lw)
 
@@ -2533,7 +2477,7 @@ class MainWindow(QMainWindow):
         if schuko_len > 0.05:
             m = round_meters(schuko_len)
             lw = QListWidgetItem(f"─ Шуко (всего): {m} м")
-            lw.setForeground(QColor(245, 245, 247))
+            lw.setForeground(QColor(0, 0, 0))
             lw.setData(Qt.ItemDataRole.UserRole, None)
             self.cable_list.addItem(lw)
 
@@ -2543,14 +2487,14 @@ class MainWindow(QMainWindow):
                 continue
             info = CABLE_TYPES.get(key, {})
             lw = QListWidgetItem(f"▲ Штаны {info.get('name', key)}: {cnt} шт")
-            lw.setForeground(QColor(245, 245, 247))
+            lw.setForeground(QColor(0, 0, 0))
             first = next((p for p in pants_items if p.panel_type == key), None)
             lw.setData(Qt.ItemDataRole.UserRole, first)
             self.cable_list.addItem(lw)
 
         for item, length in channel_items:
             lw = QListWidgetItem(f"▬ КК (канал): {round_meters(length)} м")
-            lw.setForeground(QColor(245, 245, 247))
+            lw.setForeground(QColor(0, 0, 0))
             lw.setData(Qt.ItemDataRole.UserRole, item)
             self.cable_list.addItem(lw)
 
@@ -2763,9 +2707,9 @@ class MainWindow(QMainWindow):
         box.setWindowTitle(title)
         box.setText(text)
         box.setStyleSheet(
-            "QMessageBox { background: #2C2C2E; }"
-            "QLabel { color: #F5F5F7; background: transparent; }"
-            "QPushButton { background: #3A3A3C; color: #F5F5F7; border: 1px solid #48484A;"
+            "QMessageBox { background: #FFFFFF; }"
+            "QLabel { color: #000000; background: #FFFFFF; }"
+            "QPushButton { background: #FFFFFF; color: #000000; border: 1px solid #CCCCCC;"
             " padding: 6px 14px; border-radius: 6px; }"
         )
         box.addButton("ОК", QMessageBox.ButtonRole.AcceptRole)
@@ -2777,9 +2721,9 @@ class MainWindow(QMainWindow):
         box.setWindowTitle(title)
         box.setText(text)
         box.setStyleSheet(
-            "QMessageBox { background: #2C2C2E; }"
-            "QLabel { color: #F5F5F7; background: transparent; }"
-            "QPushButton { background: #3A3A3C; color: #F5F5F7; border: 1px solid #48484A;"
+            "QMessageBox { background: #FFFFFF; }"
+            "QLabel { color: #000000; background: #FFFFFF; }"
+            "QPushButton { background: #FFFFFF; color: #000000; border: 1px solid #CCCCCC;"
             " padding: 6px 14px; border-radius: 6px; }"
         )
         box.addButton("ОК", QMessageBox.ButtonRole.AcceptRole)
